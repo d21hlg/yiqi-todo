@@ -123,17 +123,19 @@ export function createPaperEditor(opts) {
   titleEl.style.cssText = titleStyleCss(titleSt);
 
   /* ---------- 渲染 ---------- */
-  function renderRows() {
-    rowsEl.innerHTML = rows.map((r) => {
-      const done = r.hasCheckbox && r.completed;
-      const check = `<span class="pcheck ${r.level === 2 ? 'circle' : ''} ${done ? 'on' : ''} ${r.hasCheckbox === false ? 'pcheck-hidden' : ''}" data-act="check" data-key="${r.key}" aria-label="${done ? '取消完成' : '标记完成'}"></span>`;
-      return `<div class="task-row ${r.level === 2 ? 'level-2' : 'level-1'} ${r.hasCheckbox === false ? 'no-ctrl' : ''} ${activeRowKey === r.key ? 'active' : ''}" data-key="${r.key}">
+  function rowHtml(r) {
+    const done = r.hasCheckbox && r.completed;
+    const check = `<span class="pcheck ${r.level === 2 ? 'circle' : ''} ${done ? 'on' : ''} ${r.hasCheckbox === false ? 'pcheck-hidden' : ''}" data-act="check" data-key="${r.key}" aria-label="${done ? '取消完成' : '标记完成'}"></span>`;
+    return `<div class="task-row ${r.level === 2 ? 'level-2' : 'level-1'} ${r.hasCheckbox === false ? 'no-ctrl' : ''} ${activeRowKey === r.key ? 'active' : ''}" data-key="${r.key}">
         ${check}
         <div class="task-content ${done ? 'done' : ''} ${r.textType === 'heading1' ? 'heading-1' : r.textType === 'heading2' ? 'heading-2' : ''}" contenteditable="${readonly ? 'false' : 'true'}" spellcheck="false"
           data-ph="写一条任务…" data-key="${r.key}">${segsToHtml(r.segs, done)}</div>
         ${readonly ? '' : `<span class="task-del" data-act="del" data-key="${r.key}">⋯</span>`}
       </div>`;
-    }).join('');
+  }
+
+  function renderRows() {
+    rowsEl.innerHTML = rows.map(rowHtml).join('');
     placeToolsAfterActive(); // v2.4.3：innerHTML 重建后把编辑栏挂回当前 task 下方
   }
 
@@ -287,6 +289,39 @@ export function createPaperEditor(opts) {
     rowEl.classList.toggle('level-1', row.level !== 2);
   }
 
+  /* v2.7 统一删除：先把焦点转移到相邻行（仍存在），再删当前行 → 键盘不收回、页面不跳动 */
+  function deleteRowPreserveFocus(key) {
+    const idx = rowIdx(key);
+    if (idx < 0) return;
+    let targetKey = idx > 0 ? rows[idx - 1].key : (rows[idx + 1] ? rows[idx + 1].key : '');
+    let targetOff = 0;
+    const curRowEl = rowsEl.querySelector(`.task-row[data-key="${key}"]`);
+    if (idx > 0) {
+      const pe = elByKey(targetKey);
+      targetOff = pe ? (pe.textContent || '').length : rows[idx - 1].segs.map((x) => x.t).join('').length;
+    }
+    if (!targetKey) {
+      // 没有任何相邻行：先建一条空行作为焦点承接点（DOM 级插入，不重建列表）
+      const nr = newRow(null, 0);
+      rows.splice(idx, 0, nr);
+      targetKey = nr.key;
+      const wrap = document.createElement('div');
+      wrap.innerHTML = rowHtml(nr);
+      const node = wrap.firstElementChild;
+      if (curRowEl && curRowEl.parentNode) curRowEl.parentNode.insertBefore(node, curRowEl);
+      else rowsEl.appendChild(node);
+    }
+    const te = elByKey(targetKey);
+    if (te) { te.focus({ preventScroll: true }); setCaret(te, targetOff); } // ① 先转移焦点
+    const delIdx = rowIdx(key);
+    if (delIdx >= 0) rows.splice(delIdx, 1);                                  // ② 再删数据
+    if (curRowEl) curRowEl.remove();                                          // ③ 再删 DOM（焦点已不在其中）
+    activeRowKey = targetKey;
+    sel = null;
+    syncTarget();
+    emit();
+  }
+
   /* 恢复光标但不引起手机键盘跳动：已在编辑则不重复 focus */
   function restoreCaret(key, offset) {
     requestAnimationFrame(() => {
@@ -311,13 +346,16 @@ export function createPaperEditor(opts) {
     const prevEl = elByKey(prev.key);
     const caretOff = prevEl ? (prevEl.textContent || '').length : prev.segs.map((x) => x.t).join('').length;
     prev.segs = prev.segs.concat(row.segs);
-    rows.splice(idx, 1);
-    if (activeRowKey === row.key) activeRowKey = prev.key;
+    const curRowEl = rowsEl.querySelector(`.task-row[data-key="${row.key}"]`);
+    rerenderRow(prev.key, caretOff);            // 只重渲染上一行内容（焦点仍在当前行，不受影响）
+    const pe2 = elByKey(prev.key);
+    if (pe2) { pe2.focus({ preventScroll: true }); setCaret(pe2, caretOff); } // ① 焦点先转移
+    rows.splice(idx, 1);                         // ② 再删数据
+    if (curRowEl) curRowEl.remove();             // ③ 再删 DOM
+    activeRowKey = prev.key;
     sel = null;
-    renderRows();
     syncTarget();
     emit();
-    restoreCaret(prev.key, caretOff);
     toast('已合并到上一条');
   }
 
@@ -550,6 +588,7 @@ export function createPaperEditor(opts) {
     activeRowKey = el.dataset.key;
     titleFocused = false;
     rowsEl.querySelectorAll('.task-row').forEach((tr) => tr.classList.toggle('active', tr.dataset.key === activeRowKey));
+    showTools();           // v2.7：editor 获得焦点必开编辑栏（空白收起后再点 task 也能回来）
     placeToolsAfterActive();
     syncTarget();
   });
@@ -576,23 +615,9 @@ export function createPaperEditor(opts) {
       elByKey(key) && elByKey(key).focus();
       syncTarget();
     } else if (act === 'del') {
-      if (row.hasCheckbox === false && window.confirm('给这条纯文本行加回勾选控件？\n（点「取消」则删除整条任务）')) {
-        row.hasCheckbox = true;
-        row.completed = false;
-        rerenderRow(key, null);
-        syncTarget();
-        emit();
-        return;
-      }
-      if (!window.confirm('删除这条任务？')) return;
-      const idx = rowIdx(key);
-      rows.splice(idx, 1);
-      if (!rows.length) rows.push(newRow(null, 0));
-      if (activeRowKey === key) activeRowKey = '';
-      sel = null;
-      renderRows();
-      syncTarget();
-      emit();
+      // v2.7：不再弹原生 confirm（对话框必收键盘/引起跳动），直接安全删除
+      deleteRowPreserveFocus(key);
+      toast('已删除任务');
     }
   });
 
@@ -732,31 +757,7 @@ export function createPaperEditor(opts) {
         console.log('[TaskDeleteBackward] normal task has text, do not delete task:', row.key);
         return true; // 拦截：有文字的无框行不允许 Backspace 删整条/误合并
       }
-      const idx = rowIdx(row.key);
-      // v2.6.9：删空行后把焦点平稳移交上一行（无上一行则下一行/首行），
-      // preventScroll + 立即重聚焦 → 键盘不收回、页面不上下滚
-      let targetKey = '';
-      let targetOff = 0;
-      if (idx > 0) {
-        targetKey = rows[idx - 1].key;
-        const pe = elByKey(targetKey);
-        targetOff = pe ? (pe.textContent || '').length : 0;
-      } else if (rows[1]) {
-        targetKey = rows[1].key;
-        targetOff = 0;
-      }
-      rows.splice(idx, 1);
-      if (!rows.length) rows.push(newRow(null, 0));
-      if (!targetKey) targetKey = rows[0] ? rows[0].key : '';
-      activeRowKey = targetKey;
-      sel = null;
-      renderRows();
-      syncTarget();
-      emit();
-      requestAnimationFrame(() => {
-        const el2 = elByKey(targetKey);
-        if (el2) { el2.focus({ preventScroll: true }); setCaret(el2, targetOff); }
-      });
+      deleteRowPreserveFocus(row.key);
       toast('已删除空文本行');
       return true;
     }
@@ -1010,12 +1011,7 @@ export function createPaperEditor(opts) {
   });
   mount.addEventListener('focusin', (e) => {
     if (e.target.closest && e.target.closest('#pe-rows, #pe-title, #pe-tools')) {
-      showTools();
-      // 保证当前 task 不被键盘/编辑栏挡住
-      setTimeout(() => {
-        const row = rowsEl.querySelector('.task-row.active');
-        if (row && row.scrollIntoView) row.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      }, 120);
+      showTools(); // v2.7：只展开编辑栏；禁止 scrollIntoView（页面跳动来源）
     }
   });
   // v2.4.1：blur 不再自动收起（选色号/字号会触发 blur，导致编辑栏闪退）
@@ -1040,8 +1036,9 @@ export function createPaperEditor(opts) {
   const onDocPointerDown = (e) => {
     const t = e.target;
     if (!t || !t.closest) return;
-    if (t.closest('#pe-tools') || t.closest('#pe-rows') || t.closest('#pe-title')) return;
-    hideToolsNow();
+    // v2.7：只有点「真·空白」（编辑器/工具栏/勾选控制区/添加按钮/行内/底部操作之外）才收起
+    if (t.closest('#pe-tools, #pe-rows, #pe-title, #pe-ckbar, #pe-add, .task-row, .task-content, .task-del, .pcheck, .tool-pan, .tool-l1, .tool-close, .todo-bottom-actions')) return;
+    hideToolsNow(); // blur/收键盘交给浏览器默认行为，不额外 blur()
   };
   document.addEventListener('pointerdown', onDocPointerDown);
 
