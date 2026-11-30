@@ -57,12 +57,15 @@ body.no-tab #view { padding-bottom: 130px; }
 .lbl { color: var(--text-2); font-size: 12px; margin-right: 2px; flex-shrink: 0; }
 
 /* ---------- 今日 ---------- */
-.date-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: nowrap; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 2px; }
-.date-head > * { flex: 0 0 auto; }
-.date-head .spacer { flex: 1 1 auto; min-width: 4px; }
-.date-head #d-pick { max-width: 130px; font-size: 12px; }
-.date-head .big-date { font-size: 16px; font-weight: 800; line-height: 1.2; white-space: nowrap; }
-.date-head .sub { color: var(--text-3); font-size: 11px; white-space: nowrap; }
+/* v3.1 顶部：禁止横向滑动，自适应页面宽度 */
+.today-compact-header { padding: 6px 2px 4px; overflow: hidden; }
+.today-date-week-row { display: flex; align-items: center; gap: 6px; width: 100%; max-width: 100%; min-width: 0; overflow: hidden; white-space: nowrap; margin-bottom: 6px; }
+.today-date-text { flex: 0 1 auto; min-width: 0; font-size: 16px; font-weight: 800; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; }
+.today-week-text { flex: 0 0 auto; font-size: 12px; color: var(--text-3); }
+.today-back { font-size: 12px; padding: 4px 8px; }
+.today-action-row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 6px; width: 100%; max-width: 100%; min-width: 0; overflow: hidden; }
+.today-action-row > * { width: 100%; min-width: 0; max-width: 100%; }
+.today-action-row .btn, .today-action-row input { height: 30px; padding: 4px 6px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; }
 .arrow-btn {
   border: 1px solid var(--line); background: #fff; color: var(--primary-deep);
   border-radius: 10px; padding: 6px 12px; font-size: 15px; cursor: pointer;
@@ -400,10 +403,10 @@ html, body { max-width: 100%; overflow-x: hidden; }
 .todo-bottom-actions > .btn { white-space: nowrap; }
 
 @media (max-width: 480px) {
-  .date-head { gap: 4px; }
-  .date-head .btn, .date-head .arrow-btn { padding: 4px 7px; font-size: 12px; min-height: 28px; }
-  .date-head .big-date { font-size: 15px; }
-  .date-head #d-pick { max-width: 108px; font-size: 11px; }
+  .today-action-row { gap: 4px; }
+  .today-action-row .btn, .today-action-row input { height: 28px; padding: 3px 4px; font-size: 11px; }
+  .today-date-text { font-size: 15px; }
+  .today-date-week-row { gap: 4px; }
   .todo-bottom-actions { gap: 6px; padding: 8px 10px; flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .todo-bottom-actions .btn { flex: 0 0 auto; padding: 5px 9px; font-size: 12px; min-height: 30px; }
   .mini-progress { padding: 5px 8px; margin-bottom: 6px; }
@@ -411,4 +414,14 @@ html, body { max-width: 100%; overflow-x: hidden; }
   .mini-progress .progress-track { height: 3px; }
   .task-row { padding-top: 2px; padding-bottom: 2px; }
   .week-chips { padding: 8px 10px; }
+}
+
+
+/* v3.1 全局护栏 */
+* { box-sizing: border-box; }
+button, select, input { max-width: 100%; }
+@media (max-width: 390px) {
+  .today-action-row { gap: 4px; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.9fr) minmax(0, 0.95fr); }
+  .today-action-row .btn, .today-action-row input { height: 28px; padding: 3px 4px; font-size: 11px; }
+  .today-date-text, .today-week-text { font-size: 12px; }
 }

@@ -818,14 +818,27 @@ export function createPaperEditor(opts) {
       if (el2 && ae && (ae === el2 || (el2.contains && el2.contains(ae)))) return;
       restoreCaret(row.key, 0);
     };
-    if (isH2 && hasCk) { row.hasCheckbox = false; row.completed = false; rerenderRowChrome(row.key); finish(); toast('已删除圆圈（仍是二级标题）'); return true; }
+    if (isH2 && hasCk) {
+      row.hasCheckbox = false; row.completed = false; // textType 保持 heading2
+      const prH2 = refreshParentHeading1(rowIdx(row.key));
+      rerenderRowChrome(row.key);
+      if (prH2) rerenderRowChrome(prH2.key);
+      finish(); toast('已删除圆圈（仍是二级标题）'); return true;
+    }
     if (isH2 && !hasCk) { row.textType = 'heading1'; row.level = 1; row.parentId = ''; row.hasCheckbox = false; row.completed = false; row.countInProgress = false; rerenderRowChrome(row.key); finish(); toast('已变为一级标题'); return true; }
     if (isH1 && hasCk) { row.hasCheckbox = false; row.completed = false; rerenderRowChrome(row.key); finish(); toast('已删除勾选框（仍是一级标题）'); return true; }
     // v2.6.5 重点：一级标题无框 + 行首删除 = 受控合并到上一条（不删自己前先降级、不依赖浏览器默认合并）
     if (isH1 && !hasCk) { mergeIntoPrevious(row); return true; }
     if (!isH1 && !isH2) {
       if (hasCk) {
-        if (row.level === 2) { row.level = 1; row.parentId = ''; rerenderRowChrome(row.key); finish(); toast('已提升为一级（方形勾选框）；行首再按删除键去掉勾选框'); }
+        if (row.level === 2) {
+          // v3.1：二级任务删勾选控件 → 仍是二级（保留 level/parentId），父级自动回退未完成
+          row.hasCheckbox = false; row.completed = false;
+          const prL2b = refreshParentHeading1(rowIdx(row.key));
+          rerenderRowChrome(row.key);
+          if (prL2b) rerenderRowChrome(prL2b.key);
+          finish(); toast('已删除圆圈（仍是二级任务）');
+        }
         else { row.hasCheckbox = false; row.completed = false; row.countInProgress = false; rerenderRowChrome(row.key); finish(); toast('已删除勾选框（文字保留）'); }
         return true;
       }
@@ -971,7 +984,7 @@ export function createPaperEditor(opts) {
     const out = [];
     for (let j = idx1 + 1; j < rows.length; j++) {
       if (isCountedRow(rows[j])) break;
-      if (isL2Row(rows[j]) && rows[j].hasCheckbox !== false) out.push(rows[j]);
+      if (isL2Row(rows[j])) out.push(rows[j]);
     }
     return out;
   }
@@ -984,7 +997,7 @@ export function createPaperEditor(opts) {
     if (pIdx < 0) return null;
     const p = rows[pIdx];
     const kids = childHeading2Rows(pIdx);
-    p.completed = kids.length > 0 && kids.every((k) => k.completed);
+    p.completed = kids.length > 0 && kids.every((k) => k.hasCheckbox !== false && !!k.completed);
     return p;
   }
   function toggleCheckLevel(level) {
@@ -1000,7 +1013,14 @@ export function createPaperEditor(opts) {
       }
     } else {
       if (row.level === 2 && row.hasCheckbox !== false) {
-        row.hasCheckbox = false; row.completed = false; // 保留二级缩进
+        // v3.1：只删勾选控件——保留二级缩进 / parentId / textType，不回退成一级或 normal
+        row.hasCheckbox = false; row.completed = false;
+        const prL2 = refreshParentHeading1(rowIdx(row.key)); // 无勾选控件的二级视为未完成 → 父级自动回退
+        rerenderRowChrome(row.key);
+        if (prL2) rerenderRowChrome(prL2.key);
+        syncTarget();
+        emit();
+        return;
       } else {
         row.hasCheckbox = true; row.completed = false; row.level = 2;
         if (!row.parentId) {

@@ -425,18 +425,19 @@ function renderDaily() {
   console.log('[DailyPage] selectedDate:', d, 'viewMode:', state.daily.viewMode, 'dailyTodo:', dayTodo ? dayTodo.id : null);
 
   const head = `
-    <div class="date-head">
-      <button class="arrow-btn" id="d-prev">‹</button>
-      <div>
-        <div class="big-date">${esc(info.label)}</div>
-        <div class="sub">${esc(d)} ${esc(info.week)}</div>
+    <div class="today-compact-header">
+      <div class="today-date-week-row">
+        <button class="arrow-btn" id="d-prev">‹</button>
+        <span class="today-date-text">${esc(info.label)}</span>
+        ${isToday ? `<span class="today-week-text">${esc(info.week)}</span>` : ''}
+        <button class="arrow-btn" id="d-next">›</button>
+        ${isToday ? '' : '<button class="arrow-btn today-back" id="d-today">今天</button>'}
       </div>
-      <button class="arrow-btn" id="d-next">›</button>
-      <input type="date" id="d-pick" value="${d}" />
-      ${isToday ? '' : '<button class="arrow-btn" id="d-today">回到今天</button>'}
-      <div class="spacer"></div>
-      <button class="btn" id="d-mode">${state.daily.viewMode === 'tasks' ? '切换为缩小版' : '切换为展开视图'}</button>
-      ${state.daily.viewMode === 'tasks' ? '<button class="btn primary" id="d-add">＋ 添加任务</button>' : ''}
+      <div class="today-action-row">
+        <input type="date" class="today-date-filter" id="d-pick" value="${d}" />
+        <button class="btn" id="d-mode">${state.daily.viewMode === 'tasks' ? '切换缩小' : '展开视图'}</button>
+        <button class="btn primary" id="d-add">新建 todo</button>
+      </div>
     </div>`;
   const weekRow = week.length ? `
     <div class="card week-chips">
@@ -520,9 +521,9 @@ function renderDaily() {
   const headAdd = document.getElementById('d-add');
   if (headAdd) {
     headAdd.onclick = () => {
-      console.log('[AddTask] clicked (head), selectedDate:', d);
-      if (state.daily.editor && state.daily.editor.addRow) state.daily.editor.addRow();
-      else toast('编辑器未就绪，请重试');
+      // v3.1：顶部「新建 todo」与专题「＋ 新建」行为一致 → 进入编辑页新建
+      console.log('[CreateTodo] head button clicked, selectedDate:', d);
+      location.hash = `#/edit/new?module=daily&date=${d}`;
     };
   }
 

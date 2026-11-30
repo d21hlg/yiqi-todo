@@ -151,7 +151,7 @@ export function childHeading2Tasks(tasks, h1Index) {
     const t = tasks[j];
     if (!t) continue;
     if (shouldCountTaskInProgress(t)) break;
-    if (isLevel2Task(t) && t.hasCheckbox !== false) out.push(t);
+    if (isLevel2Task(t)) out.push(t);
   }
   return out;
 }
@@ -166,7 +166,8 @@ export function isTaskDoneInStats(tasks, idx) {
   const t = (tasks || [])[idx];
   if (!t) return false;
   const kids = childHeading2Tasks(tasks, idx);
-  if (kids.length) return kids.every((k) => !!k.completed);
+  // v3.1：无勾选控件的二级视为未完成 → 阻断父级自动完成
+  if (kids.length) return kids.every((k) => k.hasCheckbox !== false && !!k.completed);
   return !!t.completed;
 }
 function countedStat(tasks) {
