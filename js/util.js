@@ -124,17 +124,58 @@ export function normalizeTask(task) {
     level,
     parentId: level === 2 ? (task.parentId || '') : undefined,
     textType,
-    countInProgress: task.countInProgress === false ? false : textType === 'normal'
+    countInProgress: textType === 'heading2' ? false : task.countInProgress !== false
   });
 }
 
-/* v2.6 进度口径：只统计 有勾选控件 且 非标题类 且 countInProgress !== false */
+/* v2.8 进度口径（以 textType 为准，不依赖旧 countInProgress）：
+   - heading2：永不计入总数/完成数（只影响所属 heading1 是否完成）
+   - heading1：计入总数；完成判定 = 其下连续 heading2 全完成（无子级时按自身 completed）
+   - normal：hasCheckbox !== false 且 countInProgress !== false 才计入 */
 export function shouldCountTaskInProgress(task) {
   if (!task || typeof task !== 'object') return false;
   if (task.hasCheckbox === false) return false;
-  if (task.textType === 'heading1' || task.textType === 'heading2') return false;
-  if (task.countInProgress === false) return false;
-  return true;
+  if (task.textType === 'heading2') return false;
+  if (task.textType === 'heading1') return true;
+  return task.countInProgress !== false;
+}
+/* 一级标题下属的连续二级标题（直到下一个 heading1 为止） */
+export function childHeading2Tasks(tasks, h1Index) {
+  const out = [];
+  for (let j = h1Index + 1; j < (tasks || []).length; j++) {
+    const t = tasks[j];
+    if (!t) continue;
+    if (t.textType === 'heading1') break;
+    if (t.textType === 'heading2') out.push(t);
+  }
+  return out;
+}
+export function findParentHeading1Index(tasks, idx) {
+  for (let j = idx - 1; j >= 0; j--) {
+    if (tasks[j] && tasks[j].textType === 'heading1') return j;
+  }
+  return -1;
+}
+/* 统计口径下单条任务是否算完成（heading1 走子级聚合） */
+export function isTaskDoneInStats(tasks, idx) {
+  const t = (tasks || [])[idx];
+  if (!t) return false;
+  if (t.textType === 'heading1') {
+    const kids = childHeading2Tasks(tasks, idx);
+    if (kids.length) return kids.every((k) => !!k.completed);
+    return !!t.completed;
+  }
+  return !!t.completed;
+}
+function countedStat(tasks) {
+  const arr = tasks || [];
+  let total = 0; let done = 0;
+  for (let i = 0; i < arr.length; i++) {
+    if (!shouldCountTaskInProgress(arr[i])) continue;
+    total += 1;
+    if (isTaskDoneInStats(arr, i)) done += 1;
+  }
+  return { total, done };
 }
 
 /** tasks 数组归一（兼容老数据/无 rich） */
@@ -176,14 +217,13 @@ export function segsFromTask(task) {
 
 /* ---------- 完成统计：只算带 checkbox 的 task ---------- */
 export function tasksStat(tasks) {
-  const cb = (tasks || []).filter((t) => shouldCountTaskInProgress(t));
-  const done = cb.filter((t) => t.completed).length;
-  return { total: cb.length, done, percent: cb.length ? Math.round((done / cb.length) * 100) : 0 };
+  const { total, done } = countedStat(tasks);
+  return { total, done, percent: total ? Math.round((done / total) * 100) : 0 };
 }
 export function isTodoCompleted(x) {
   const tasks = Array.isArray(x) ? x : safeTasksArray(x && x.tasks);
-  const cb = tasks.filter((t) => shouldCountTaskInProgress(t));
-  return cb.length > 0 && cb.every((t) => t.completed);
+  const { total, done } = countedStat(tasks);
+  return total > 0 && done === total;
 }
 
 /* ---------- 整篇标题 ---------- */
@@ -363,9 +403,7 @@ export function safeTasksArray(v) {
 /* 进度实时计算：只统计带勾选框/圆圈的一二级 task；任何改动后调用即得最新值 */
 export function getTodoProgress(todo) {
   const tasks = safeTasksArray(todo && todo.tasks);
-  const checkable = tasks.filter((t) => shouldCountTaskInProgress(t));
-  const total = checkable.length;
-  const done = checkable.filter((t) => t.completed).length;
+  const { total, done } = countedStat(tasks);
   return {
     totalTasks: total,
     completedTasks: done,
@@ -374,8 +412,9 @@ export function getTodoProgress(todo) {
   };
 }
 export function hasUnfinishedCheckableTasks(todo) {
-  const c = safeTasksArray(todo && todo.tasks).filter((t) => shouldCountTaskInProgress(t));
-  return c.length > 0 && c.some((t) => !t.completed);
+  const tasks = safeTasksArray(todo && todo.tasks);
+  const { total, done } = countedStat(tasks);
+  return total > 0 && done < total;
 }
 /* 过去 7 天（不含今天）中有未完成可勾选任务的日期，倒序 */
 export function weekUnfinishedDates(todos, today) {

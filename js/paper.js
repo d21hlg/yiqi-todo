@@ -75,26 +75,18 @@ export function createPaperEditor(opts) {
         <span class="tool-close" id="pe-close" title="收起编辑栏">×</span>
       </div>
       <div class="tool-l1">
-        <button class="tool-btn l1" data-pan="title">标题</button>
-        <button class="tool-btn l1" data-pan="fmt">样式</button>
-        <button class="tool-btn l1" data-pan="size">字号</button>
-        <button class="tool-btn l1" data-pan="color">文字色</button>
-        <button class="tool-btn l1" data-pan="bg">背景色</button>
+        <button class="tool-btn l1 chip-b" data-fmt="b" title="加粗（无选中文字时作用于整条 task）">B</button>
+        <button class="tool-btn l1 chip-i" data-fmt="i" title="斜体">I</button>
+        <button class="tool-btn l1 chip-u" data-fmt="u" title="下划线（点击循环）">U</button>
+        <button class="tool-btn l1 chip-s" data-fmt="s" title="删除线">S</button>
+        <button class="tool-btn l1 tt-h1" data-ttb="heading1" title="一级标题：计入任务总数；再点一次还原普通文字">一级</button>
+        <button class="tool-btn l1 tt-h2" data-ttb="heading2" title="二级标题：不计入总数，其完成状态联动所属一级标题；再点一次还原普通文字">二级</button>
+        <button class="tool-btn l1" data-pan="size" title="字号">字号</button>
+        <button class="tool-btn l1" data-pan="color" title="文字颜色">文字色</button>
+        <button class="tool-btn l1" data-pan="bg" title="文字背景色">背景色</button>
+        <button class="tool-btn l1 danger" id="pe-clear" title="清除格式（无选中文字时还原整条 task）">清除</button>
         <button class="tool-btn l1 ckbtn" data-ck="1" title="添加/删除一级方形勾选框">☐ 一级</button>
         <button class="tool-btn l1 ckbtn" data-ck="2" title="添加/删除二级圆形勾选框">○ 二级</button>
-      </div>
-      <div class="tool-pan" id="pe-pan-title" hidden>
-        <span class="tool" data-tt="normal">普通文字</span>
-        <span class="tool" data-tt="heading1">一级标题</span>
-        <span class="tool" data-tt="heading2">二级标题</span>
-        <span class="t-mut">标题类不计入进度</span>
-      </div>
-      <div class="tool-pan" id="pe-pan-fmt" hidden>
-        <span class="tool chip-b" data-fmt="b">B</span>
-        <span class="tool chip-i" data-fmt="i">I</span>
-        <span class="tool chip-u" data-fmt="u">U</span>
-        <span class="tool chip-s" data-fmt="s">S</span>
-        <span class="tool danger" id="pe-clear">清除格式</span>
       </div>
       <div class="tool-pan" id="pe-pan-size" hidden>
         <span class="tool" data-size="0">标准</span>
@@ -130,7 +122,7 @@ export function createPaperEditor(opts) {
         ${check}
         <div class="task-content ${done ? 'done' : ''} ${r.textType === 'heading1' ? 'heading-1' : r.textType === 'heading2' ? 'heading-2' : ''}" contenteditable="${readonly ? 'false' : 'true'}" spellcheck="false"
           data-ph="写一条任务…" data-key="${r.key}">${segsToHtml(r.segs, done)}</div>
-        ${readonly ? '' : `<span class="task-del" data-act="del" data-key="${r.key}">⋯</span>`}
+        ${readonly ? '' : `<span class="task-tb" data-act="tb" data-key="${r.key}" title="打开文字编辑栏">✎</span><span class="task-del" data-act="del" data-key="${r.key}">⋯</span>`}
       </div>`;
   }
 
@@ -153,6 +145,12 @@ export function createPaperEditor(opts) {
     }
     const t = $('#pe-target');
     if (t) t.textContent = '当前选中：' + label;
+    // v2.8：一级/二级按钮点亮当前行标题层级
+    const ar2 = !titleFocused && activeRowKey ? rowByKey(activeRowKey) : null;
+    const b1 = mount.querySelector('[data-ttb="heading1"]');
+    const b2 = mount.querySelector('[data-ttb="heading2"]');
+    if (b1) b1.classList.toggle('on', !!(ar2 && ar2.textType === 'heading1'));
+    if (b2) b2.classList.toggle('on', !!(ar2 && ar2.textType === 'heading2'));
   }
 
   function emit() { onChange(getPayload()); }
@@ -171,7 +169,7 @@ export function createPaperEditor(opts) {
           hasCheckbox: r.hasCheckbox,
           level: r.level === 2 ? 2 : 1,
           textType: r.textType && r.textType !== 'normal' ? r.textType : undefined,
-          countInProgress: r.countInProgress === false ? false : undefined
+          countInProgress: typeof r.countInProgress === 'boolean' ? r.countInProgress : undefined
         };
         if (task.level === 2 && r.parentId) task.parentId = r.parentId;
         if (rich) task.rich = rich;
@@ -477,7 +475,6 @@ export function createPaperEditor(opts) {
   }
 
   function positionFloatBar() {
-    showTools();
     const s = window.getSelection();
     if (!s || s.rangeCount === 0 || s.isCollapsed) { floatBar.classList.remove('show'); return; }
     const rect = s.getRangeAt(0).getBoundingClientRect();
@@ -653,26 +650,38 @@ export function createPaperEditor(opts) {
     activeRowKey = el.dataset.key;
     titleFocused = false;
     rowsEl.querySelectorAll('.task-row').forEach((tr) => tr.classList.toggle('active', tr.dataset.key === activeRowKey));
-    showTools();           // v2.7：editor 获得焦点必开编辑栏（空白收起后再点 task 也能回来）
-    placeToolsAfterActive();
+    placeToolsAfterActive(); // v2.8：focus 只进入文字编辑状态，不自动弹编辑栏（仅 ✎ 入口可弹）
     syncTarget();
   });
   rowsEl.addEventListener('click', (e) => {
-    // v2.6：点勾选框只切换完成，不唤出编辑栏；点文字区域才唤出
-    if (e.target.closest && e.target.closest('.task-row') && !e.target.closest('.pcheck')) showTools();
     const act = e.target.dataset && e.target.dataset.act;
     const key = e.target.dataset && e.target.dataset.key;
     if (!act || !key) return;
     const row = rowByKey(key);
     if (!row) return;
+    if (act === 'tb') { // v2.8：✎ 编辑按钮 = 文字编辑栏唯一入口
+      openTextToolbarForKey(key);
+      return;
+    }
     if (act === 'check') {
       if (!row.hasCheckbox) return;
       const elc = elByKey(key);
       const wasActive = elc && (document.activeElement === elc || (elc.contains && elc.contains(document.activeElement)));
       const off = wasActive ? caretOffset(elc) : -1;
       row.completed = !row.completed; // 仅切换完成 + 进度 + 保存，不弹编辑栏
-      rerenderRow(key, null);
-      if (wasActive && elc) { elc.focus({ preventScroll: true }); setCaret(elc, Math.max(0, off)); }
+      const touched = [key];
+      const idxC = rowIdx(key);
+      if (row.textType === 'heading1') {
+        // 手动勾一级：有子二级 → 级联全部子级；无子级只改自己（规范十四）
+        const kids = childHeading2Rows(idxC);
+        kids.forEach((k) => { k.completed = row.completed; touched.push(k.key); });
+      } else if (row.textType === 'heading2') {
+        // 勾二级：按所属一级下全部二级的完成状态，自动更新一级 completed（规范十三）
+        const p = refreshParentHeading1(idxC);
+        if (p) touched.push(p.key);
+      }
+      touched.forEach((k) => rerenderRow(k, null));
+      if (wasActive && elc) { const el2 = elByKey(key); if (el2) { el2.focus({ preventScroll: true }); setCaret(el2, Math.max(0, off)); } }
       emit();
     } else if (act === 'activate') {
       activeRowKey = key;
@@ -719,8 +728,7 @@ export function createPaperEditor(opts) {
         activeRowKey = nr.key;
         syncTarget();
         const el2 = elByKey(nr.key);
-        if (el2) el2.focus();
-        showTools();
+        if (el2) el2.focus({ preventScroll: true }); // v2.8：新建只聚焦可输入，不自动弹编辑栏
         emit();
         return;
       }
@@ -927,12 +935,44 @@ export function createPaperEditor(opts) {
   }
   function applyTextType(tt) {
     const row = currentRow();
-    if (!row) { toast('请先点一条任务再设置标题'); return; }
+    if (!row) { toast('请先点一条任务再设置标题层级'); return; }
     row.textType = tt;
-    row.countInProgress = tt === 'normal' ? undefined : false;
+    // v2.8：一级标题计入任务总数；二级标题永不计入（统计端以 textType 为准，这里保持数据自洽）
+    row.countInProgress = tt === 'heading2' ? false : (tt === 'heading1' ? true : undefined);
+    if (tt === 'heading1') {
+      // 一级标题完成状态由其下属二级联动：先按当前子级重算
+      const idx = rowIdx(row.key);
+      const kids = childHeading2Rows(idx);
+      if (kids.length) row.completed = kids.every((k) => k.completed);
+    } else if (tt === 'heading2') {
+      // 变为二级后，回头刷新原所属一级标题的完成状态
+      refreshParentHeading1(rowIdx(row.key));
+    }
     rerenderRowChrome(row.key); // 不碰输入区 DOM → 键盘不跳
+    rows.forEach((r2) => { if (r2 !== row) rerenderRowChrome(r2.key); }); // 联动刷新受影响的勾选显示（chrome-only 不重建输入区）
     syncTarget();
     emit();
+  }
+  /* v2.8 标题联动：一级标题下连续二级标题（到下一个一级为止） */
+  function childHeading2Rows(idx1) {
+    const out = [];
+    for (let j = idx1 + 1; j < rows.length; j++) {
+      if (rows[j].textType === 'heading1') break;
+      if (rows[j].textType === 'heading2') out.push(rows[j]);
+    }
+    return out;
+  }
+  function parentHeading1Idx(idx) {
+    for (let j = idx - 1; j >= 0; j--) { if (rows[j].textType === 'heading1') return j; }
+    return -1;
+  }
+  function refreshParentHeading1(idx) {
+    const pIdx = parentHeading1Idx(idx);
+    if (pIdx < 0) return null;
+    const p = rows[pIdx];
+    const kids = childHeading2Rows(pIdx);
+    p.completed = kids.length > 0 && kids.every((k) => k.completed);
+    return p;
   }
   function toggleCheckLevel(level) {
     const row = currentRow();
@@ -966,6 +1006,14 @@ export function createPaperEditor(opts) {
   function onToolClick(e) {
     const d = e.target.dataset;
     if (!d) return;
+    if (d.ttb) {
+      // v2.8：一级/二级按钮永远作用于整条 task（不看选区）；再次点击同类型 → 还原普通文字
+      const row0 = currentRow();
+      if (row0 && row0.textType === d.ttb) applyTextType('normal');
+      else applyTextType(d.ttb);
+      e.preventDefault();
+      return;
+    }
     if (d.tt) { applyTextType(d.tt); e.preventDefault(); return; }
     if (d.ck) { toggleCheckLevel(Number(d.ck)); e.preventDefault(); return; }
     if (d.pan) { togglePan(d.pan); e.preventDefault(); return; }
@@ -1000,7 +1048,7 @@ export function createPaperEditor(opts) {
   /* ---- v2.6.6 内部控件防抢焦点（移动端输入法不跳的关键）：
         勾选框/工具栏/控制区/底部设置区在 pointerdown 阶段 preventDefault，
         焦点始终留在 contenteditable 上；select/input/textarea 除外 ---- */
-  const KEEP_FOCUS_SEL = '#pe-tools, #pe-ckbar, .pcheck, .task-more-menu, .todo-bottom-actions, .tool-pan, .tool-l1, .tool-close';
+  const KEEP_FOCUS_SEL = '#pe-tools, #pe-ckbar, .pcheck, .task-tb, .task-more-menu, .todo-bottom-actions, .tool-pan, .tool-l1, .tool-close';
   const onKeepFocusPD = (e) => {
     const t = e.target;
     if (!t || !t.closest) return;
@@ -1064,21 +1112,23 @@ export function createPaperEditor(opts) {
     showTools();
     syncTarget();
   }
-  // v2.6.2：pointerdown / touchstart / click / focusin 四通道兜底，确保点文字必弹编辑栏
+  // v2.8：点 task 文本 = 只进入文字编辑状态（设 active + 键盘可输入），绝不自动弹编辑栏
   ['pointerdown', 'touchstart', 'click'].forEach((evName) => {
     mount.addEventListener(evName, (e) => {
       const t = e.target;
       if (!t || !t.closest) return;
-      if (t.closest('.pcheck')) return; // 勾选框：只切换完成，不弹栏
+      if (t.closest('.pcheck')) return;
       const content = t.closest('.task-content');
-      if (content && content.dataset.key) openTextToolbarForKey(content.dataset.key);
+      if (content && content.dataset.key) setActiveTaskOnly(content.dataset.key);
     }, { passive: true });
   });
-  mount.addEventListener('focusin', (e) => {
-    if (e.target.closest && e.target.closest('#pe-rows, #pe-title, #pe-tools')) {
-      showTools(); // v2.7：只展开编辑栏；禁止 scrollIntoView（页面跳动来源）
-    }
-  });
+  function setActiveTaskOnly(key) {
+    if (!key) return;
+    activeRowKey = key;
+    titleFocused = false;
+    rowsEl.querySelectorAll('.task-row').forEach((tr) => tr.classList.toggle('active', tr.dataset.key === key));
+    syncTarget();
+  }
   // v2.4.1：blur 不再自动收起（选色号/字号会触发 blur，导致编辑栏闪退）
   // 收起只由：关闭按钮 / 点击编辑栏与任务区之外的空白 / 页面切换（编辑器销毁）触发
   function hideToolsNow() {
@@ -1103,7 +1153,7 @@ export function createPaperEditor(opts) {
     if (!t || !t.closest) return;
     if (moreMenuEl && !t.closest('.task-more-menu')) closeTaskMoreMenu(); // 点菜单外任意处=关菜单
     // v2.7：只有点「真·空白」（编辑器/工具栏/勾选控制区/添加按钮/行内/底部操作之外）才收起
-    if (t.closest('#pe-tools, #pe-rows, #pe-title, #pe-ckbar, #pe-add, .task-row, .task-content, .task-del, .pcheck, .tool-pan, .tool-l1, .tool-close, .todo-bottom-actions')) return;
+    if (t.closest('#pe-tools, #pe-rows, #pe-title, #pe-ckbar, #pe-add, .task-row, .task-content, .task-del, .task-tb, .pcheck, .tool-pan, .tool-l1, .tool-close, .task-more-menu, .todo-bottom-actions')) return;
     hideToolsNow(); // blur/收键盘交给浏览器默认行为，不额外 blur()
   };
   document.addEventListener('pointerdown', onDocPointerDown);

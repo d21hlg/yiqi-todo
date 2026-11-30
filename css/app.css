@@ -162,6 +162,10 @@ body.no-tab #view { padding-bottom: 130px; }
 .task-content:empty::before { content: attr(data-ph); color: #bcd3c0; pointer-events: none; }
 .task-content.done { color: #9aa39b; text-decoration: line-through; }
 .task-del { width: 26px; height: 26px; line-height: 24px; text-align: center; color: var(--text-3); cursor: pointer; border-radius: 8px; flex-shrink: 0; }
+.task-tb { width: 26px; height: 26px; line-height: 24px; text-align: center; color: var(--text-3); cursor: pointer; border-radius: 8px; flex-shrink: 0; }
+.task-tb:active { background: var(--primary-soft); color: var(--primary-deep); }
+.tool-btn.l1.danger { color: var(--danger); }
+.tool-btn.l1[data-ttb] { font-weight: 700; }
 .task-del:hover { color: var(--danger); background: var(--danger-soft); }
 .paper-add {
   margin-top: 10px; text-align: center; color: #6f9b75; font-size: 13px; cursor: pointer;
