@@ -158,7 +158,7 @@ async function tryCloudSync() {
   } catch (e) {
     window.__cloudOk = false;
     setBadge('local');
-    console.warn('[Sync] cloud unreachable:', e && e.message);
+    console.error('[Sync] cloud failed:', e);
   } finally {
     syncRunning = false;
   }
@@ -225,6 +225,9 @@ async function render() {
 window.addEventListener('error', (ev) => {
   console.error('[GlobalError]', ev.message, ev.filename, ev.lineno);
   if (window.__toast) window.__toast('页面异常：' + ev.message);
+});
+window.addEventListener('unhandledrejection', (ev) => {
+  console.error('[UnhandledPromiseRejection]', ev.reason);
 });
 window.addEventListener('hashchange', () => {
   console.log('[Navigation] hashchange:', location.hash);
@@ -602,6 +605,7 @@ function bindDailyHead(d) {
 }
 
 function renderCate() {
+  console.log('[PageMounted] CatePage');
   document.body.classList.remove('editing');
   destroyDailyEditor();
   destroyCateEditor();
@@ -923,6 +927,7 @@ function renderBulkPanel(slot) {
 
 /* ================= 编辑页（详情即编辑，自动保存） ================= */
 async function renderEdit(idOrNew, params) {
+  console.log('[PageMounted] EditPage', idOrNew, params && String(params));
   document.body.classList.add('editing');
   const isNew = !idOrNew || idOrNew === 'new';
   let doc;
@@ -1126,7 +1131,8 @@ async function renderEdit(idOrNew, params) {
   };
   document.getElementById('e-date').onchange = () => { state.edit.dirty = true; scheduleAutoSave(); };
   document.getElementById('e-cat').onchange = () => { state.edit.dirty = true; scheduleAutoSave(); };
-  document.getElementById('e-tpl').onclick = (e) => {
+  const tplPanelEl = document.getElementById('e-tpl');
+  if (tplPanelEl) tplPanelEl.onclick = (e) => {
     const item = e.target.closest('.tpl-item');
     if (!item) return;
     document.querySelectorAll('#e-tpl .tpl-item').forEach((t) => t.classList.toggle('active', t === item));
@@ -1134,7 +1140,8 @@ async function renderEdit(idOrNew, params) {
     state.edit.dirty = true;
     scheduleAutoSave();
   };
-  document.getElementById('e-share').onclick = () => {
+  const shareToggleEl = document.getElementById('e-share');
+  if (shareToggleEl) shareToggleEl.onclick = () => {
     const sw = document.getElementById('e-share');
     sw.classList.toggle('on');
     document.getElementById('e-group').disabled = !sw.classList.contains('on');
@@ -1147,7 +1154,8 @@ async function renderEdit(idOrNew, params) {
     state.edit.dirty = true;
     scheduleAutoSave();
   };
-  document.getElementById('e-group').onchange = () => { state.edit.dirty = true; scheduleAutoSave(); };
+  const groupSelEl = document.getElementById('e-group');
+  if (groupSelEl) groupSelEl.onchange = () => { state.edit.dirty = true; scheduleAutoSave(); };
   const delBtn = document.getElementById('e-del');
   if (delBtn) delBtn.onclick = async () => {
     if (!window.confirm('确认删除这条 To Do？')) return;
@@ -1166,6 +1174,7 @@ window.addEventListener('beforeunload', () => { flushEditSave(); flushDailySave(
 
 /* ================= 群组（本地演示，字段与小程序一致） ================= */
 function renderGroups() {
+  console.log('[PageMounted] GroupsPage');
   document.body.classList.remove('editing');
   destroyCateEditor();
   const cloud = USE_SUPABASE && supaState().active;
@@ -1210,13 +1219,18 @@ function renderGroups() {
   };
   document.getElementById('g-join').onclick = async () => {
     const code = document.getElementById('g-code').value.trim();
+    console.log('[JoinGroup] before join', { isLoggedIn: !!(USE_SUPABASE && supaState().active), currentUserId: state.user && state.user.ownerId, inviteCode: code });
     if (!code) { toast('请输入邀请码'); return; }
     try {
       const msg = await GroupRepository.joinByCode(code);
+      console.log('[JoinGroup] success', msg);
       toast(msg);
       await reloadAll();
       renderGroups();
-    } catch (e) { toast(e.message || '加入失败：网络异常，请稍后重试'); }
+    } catch (e) {
+      console.error('[JoinGroup] failed', e);
+      toast(e && e.message ? '加入群组失败：' + e.message : '加入群组失败，请重试');
+    }
   };
   document.getElementById('g-list').onclick = async (e) => {
     const id = e.target.dataset && e.target.dataset.del;
@@ -1232,6 +1246,7 @@ function renderGroups() {
 
 /* ================= 我的 ================= */
 function renderMine() {
+  console.log('[PageMounted] MinePage');
   document.body.classList.remove('editing');
   const supa = supaState();
   const total = state.todos.length;

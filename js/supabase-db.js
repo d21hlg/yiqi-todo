@@ -149,7 +149,7 @@ function todoToRow(t, uid) {
     template_id: t.templateId || 'plain-paper',
     color_key: t.colorKey || 'mint',
     is_shared: !!t.isShared,
-    group_id: null, /* P3 群组协同启用 */
+    group_id: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(t.groupId || '')) ? t.groupId : null, /* 仅合法 uuid（如小程序建群）入库；空值/本地 g- 前缀不会导致上传失败 */
     share_group_ids: t.shareGroupIds || [],
     is_done: !!t.isDone,
     is_pinned: !!t.isPinned,

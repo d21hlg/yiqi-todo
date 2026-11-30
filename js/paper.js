@@ -289,6 +289,71 @@ export function createPaperEditor(opts) {
     rowEl.classList.toggle('level-1', row.level !== 2);
   }
 
+  /* v2.7.1 task 更多菜单：⋯ 只开菜单；「删除任务」菜单项 + confirm 才删；「复制任务」向下复制 */
+  let moreMenuEl = null;
+  let activeTaskMenuKey = '';
+  function closeTaskMoreMenu() {
+    if (moreMenuEl) { moreMenuEl.remove(); moreMenuEl = null; }
+    if (activeTaskMenuKey) console.log('[TaskMoreMenu] close', activeTaskMenuKey);
+    activeTaskMenuKey = '';
+  }
+  function openTaskMoreMenu(key, anchorEl) {
+    console.log('[TaskMoreMenu] open', key);
+    closeTaskMoreMenu();
+    activeTaskMenuKey = key;
+    const m = document.createElement('div');
+    m.className = 'task-more-menu';
+    m.setAttribute('data-task-control', 'true');
+    m.innerHTML = '<button type="button" tabindex="-1" data-mm="copy">复制任务</button><button type="button" tabindex="-1" class="danger" data-mm="del">删除任务</button>';
+    document.body.appendChild(m);
+    const r = anchorEl && anchorEl.getBoundingClientRect ? anchorEl.getBoundingClientRect() : null;
+    const mw = m.offsetWidth || 150, mh = m.offsetHeight || 90;
+    let left = r ? Math.min(r.right - mw, window.innerWidth - mw - 8) : 20;
+    let top = r ? r.bottom + 6 : 20;
+    if (left < 8) left = 8;
+    if (top + mh > window.innerHeight - 8) top = Math.max(8, (r ? r.top : top) - mh - 6);
+    m.style.left = left + 'px';
+    m.style.top = top + 'px';
+    moreMenuEl = m;
+    m.addEventListener('pointerdown', (ev) => { ev.preventDefault(); ev.stopPropagation(); });
+    m.addEventListener('mousedown', (ev) => { ev.preventDefault(); ev.stopPropagation(); });
+    m.addEventListener('touchstart', (ev) => { ev.stopPropagation(); }, { passive: true });
+    m.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const btn = ev.target.closest ? ev.target.closest('[data-mm]') : null;
+      const k = activeTaskMenuKey;
+      closeTaskMoreMenu();
+      if (!btn || !k) return;
+      const row = rowByKey(k);
+      if (!row) return;
+      if (btn.dataset.mm === 'copy') {
+        const idx = rowIdx(k);
+        const copy = newRow(null, 0);
+        copy.segs = JSON.parse(JSON.stringify(row.segs || []));
+        copy.hasCheckbox = row.hasCheckbox !== false;
+        copy.completed = false;
+        copy.level = row.level === 2 ? 2 : 1;
+        copy.parentId = row.parentId || '';
+        copy.textType = row.textType || 'normal';
+        if (row.countInProgress === false) copy.countInProgress = false;
+        rows.splice(idx + 1, 0, copy);
+        renderRows();
+        activeRowKey = copy.key;
+        sel = null;
+        syncTarget();
+        emit();
+        const ce = elByKey(copy.key);
+        if (ce) { ce.focus({ preventScroll: true }); setCaret(ce, (ce.textContent || '').length); }
+        toast('已复制一条任务');
+      } else {
+        if (!window.confirm('确定删除这条任务吗？')) return; // 明确二次确认后才删
+        deleteRowPreserveFocus(k);
+        toast('已删除任务');
+      }
+    });
+  }
+
   /* v2.7 统一删除：先把焦点转移到相邻行（仍存在），再删当前行 → 键盘不收回、页面不跳动 */
   function deleteRowPreserveFocus(key) {
     const idx = rowIdx(key);
@@ -615,9 +680,8 @@ export function createPaperEditor(opts) {
       elByKey(key) && elByKey(key).focus();
       syncTarget();
     } else if (act === 'del') {
-      // v2.7：不再弹原生 confirm（对话框必收键盘/引起跳动），直接安全删除
-      deleteRowPreserveFocus(key);
-      toast('已删除任务');
+      // v2.7.1：三个点=只打开更多菜单（复制/删除）；删除必须在菜单项里并经 confirm
+      openTaskMoreMenu(key, e.target);
     }
   });
 
@@ -936,7 +1000,7 @@ export function createPaperEditor(opts) {
   /* ---- v2.6.6 内部控件防抢焦点（移动端输入法不跳的关键）：
         勾选框/工具栏/控制区/底部设置区在 pointerdown 阶段 preventDefault，
         焦点始终留在 contenteditable 上；select/input/textarea 除外 ---- */
-  const KEEP_FOCUS_SEL = '#pe-tools, #pe-ckbar, .pcheck, .todo-bottom-actions, .tool-pan, .tool-l1, .tool-close';
+  const KEEP_FOCUS_SEL = '#pe-tools, #pe-ckbar, .pcheck, .task-more-menu, .todo-bottom-actions, .tool-pan, .tool-l1, .tool-close';
   const onKeepFocusPD = (e) => {
     const t = e.target;
     if (!t || !t.closest) return;
@@ -992,6 +1056,7 @@ export function createPaperEditor(opts) {
   }
   function openTextToolbarForKey(key) {
     if (!key) return;
+    console.log('[ToolbarOpen]', key);
     activeRowKey = key;
     titleFocused = false;
     rowsEl.querySelectorAll('.task-row').forEach((tr) => tr.classList.toggle('active', tr.dataset.key === key));
@@ -1036,6 +1101,7 @@ export function createPaperEditor(opts) {
   const onDocPointerDown = (e) => {
     const t = e.target;
     if (!t || !t.closest) return;
+    if (moreMenuEl && !t.closest('.task-more-menu')) closeTaskMoreMenu(); // 点菜单外任意处=关菜单
     // v2.7：只有点「真·空白」（编辑器/工具栏/勾选控制区/添加按钮/行内/底部操作之外）才收起
     if (t.closest('#pe-tools, #pe-rows, #pe-title, #pe-ckbar, #pe-add, .task-row, .task-content, .task-del, .pcheck, .tool-pan, .tool-l1, .tool-close, .todo-bottom-actions')) return;
     hideToolsNow(); // blur/收键盘交给浏览器默认行为，不额外 blur()
@@ -1060,6 +1126,7 @@ export function createPaperEditor(opts) {
       destroyed = true;
       document.removeEventListener('selectionchange', onSelectionChange);
       document.removeEventListener('pointerdown', onDocPointerDown);
+      closeTaskMoreMenu();
       document.removeEventListener('pointerdown', onKeepFocusPD, true);
       document.removeEventListener('touchstart', onKeepTouchStart, { capture: true });
       document.removeEventListener('touchend', onKeepTouchEnd, { capture: true });

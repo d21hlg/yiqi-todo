@@ -375,3 +375,9 @@ body.no-tab #view { padding-bottom: 130px; }
 
 /* v2.6.7：无勾选框时隐藏控件但保留节点（避免 DOM 增删导致移动端键盘收起） */
 .pcheck.pcheck-hidden { display: none; }
+
+/* v2.7.1 task 更多菜单（⋯ 打开：复制/删除） */
+.task-more-menu { position: fixed; z-index: 300; min-width: 140px; background: #fff; border: 1px solid #e3ead9; border-radius: 12px; box-shadow: 0 8px 24px rgba(31, 60, 35, .18); padding: 6px; display: flex; flex-direction: column; }
+.task-more-menu button { border: none; background: none; text-align: left; padding: 10px 12px; font-size: 15px; border-radius: 8px; color: #33413a; cursor: pointer; }
+.task-more-menu button:active { background: #f0f7f0; }
+.task-more-menu button.danger { color: #d9534f; }
