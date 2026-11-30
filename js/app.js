@@ -202,6 +202,7 @@ async function render() {
     else if (route === 'groups') renderGroups();
     else if (route === 'mine') renderMine();
     else if (route === 'edit') await renderEdit(parts[1], params);
+    else if (route === 'panel') renderPanelPage(parts[1]);
     else renderDaily();
   }
   window.__booted = true;
@@ -488,8 +489,7 @@ function renderDaily() {
           <button class="btn" data-bpan="tpl">模板</button>
           <button class="btn" data-bpan="share">共享</button>
         </div>
-        <div class="tool-pan pan-slot" id="d-bslot" hidden></div>
-        <div class="daily-open-row"><a class="btn sm" href="#/edit/${dayTodo.id}">整篇设置 / 跳转详情页 ›</a></div>`
+        <div class="tool-pan pan-slot" id="d-bslot" hidden></div>`
       : `<div class="empty" id="daily-empty">
           <div>${isToday ? '今日还没有任务' : '这一天还没有任务'}</div>
           <div class="t-mut">添加第一条任务时才会创建当天 Todo（标题自动为 ${esc(formatDailyTodoTitle(d))}；查看日期不会创建空 Todo）</div>
@@ -695,7 +695,7 @@ function renderCate() {
         <select id="c-pick" class="cat-input" style="max-width:40%">
           ${sortTopicTodos(list).map((t) => `<option value="${t.id}" ${t.id === doc.id ? 'selected' : ''}>${esc(getTodoTitlePreview(t, 18))}</option>`).join('')}
         </select>
-        <a class="btn sm" href="#/edit/${doc.id}">修改 / 整篇设置 ›</a>
+        <a class="btn sm" href="#/edit/${doc.id}">更多设置 ›</a>
       </div>
       <div class="todo-page ${paperClassOf(doc.templateId)}" id="c-page">
         <div class="card progress-card mini-progress">
@@ -762,23 +762,30 @@ function bindBottomActions(barId, slotId, opener, pinInfo) {
   const bar = document.getElementById(barId);
   const slot = document.getElementById(slotId);
   if (!bar || !slot) return;
-  let active = '';
+  // v3.2：批量添加 / 模板 / 共享 → 跳转独立面板页（#/panel/<id>），不再在当前页 inline 展开
   bar.addEventListener('click', (e) => {
     const b = e.target.closest('[data-bpan]');
     if (!b) return;
     const id = b.dataset.bpan;
-    console.log('[BottomBar] panel:', id);
-    if (active === id) {
-      slot.hidden = true;
-      active = '';
-      bar.querySelectorAll('[data-bpan]').forEach((x) => x.classList.remove('on'));
-      return;
-    }
-    active = id;
-    bar.querySelectorAll('[data-bpan]').forEach((x) => x.classList.toggle('on', x === b));
-    slot.innerHTML = '';
-    slot.hidden = false;
-    opener(id, slot);
+    console.log('[BottomBar] open as page:', id);
+    bar.querySelectorAll('[data-bpan]').forEach((x) => x.classList.remove('on'));
+    const cur = location.hash || '#/daily';
+    panelCtx = {
+      id,
+      back: cur.indexOf('#/panel') === 0 ? '#/daily' : cur,
+      getEditor: () => null,
+      getDoc: (pinInfo && pinInfo.getDoc) || (() => null),
+      afterChange: async () => {
+        const d0 = pinInfo && pinInfo.getDoc && pinInfo.getDoc();
+        if (d0 && d0.id) {
+          try { await TodoRepository.updateTodo(d0); } catch (err) { console.error('[PanelSave]', err); }
+        } else if (pinInfo && pinInfo.afterChange) {
+          try { pinInfo.afterChange(); } catch (err) { console.error('[PanelAfterChange]', err); }
+        }
+      }
+    };
+    slot.hidden = true;
+    location.hash = '#/panel/' + id;
   });
   // v3.0：整篇置顶 = 一级入口（与 批量添加/模板/共享 同行）
   const pb = bar.querySelector('[data-pinbtn]');
@@ -797,12 +804,36 @@ function bindBottomActions(barId, slotId, opener, pinInfo) {
   }
 }
 
+/* ---------- v3.2 二级功能独立页面：#/panel/tpl | share | bulk ---------- */
+const PANEL_TITLES = { tpl: '模板', share: '共享', bulk: '批量添加' };
+let panelCtx = null;
+
+function renderPanelPage(id) {
+  console.log('[PageMounted] PanelPage', id);
+  document.body.classList.remove('editing');
+  destroyDailyEditor();
+  if (!panelCtx || panelCtx.id !== id) { location.hash = '#/daily'; return; }
+  const ctx = panelCtx;
+  view.innerHTML = `
+    <div class="edit-head panel-head">
+      <a class="btn" id="pan-back" href="${esc(ctx.back)}">← 返回</a>
+      <div style="font-weight:700">${esc(PANEL_TITLES[id] || id)}</div>
+      <div class="spacer"></div>
+    </div>
+    <div class="card tool-pan panel-page-slot" id="pan-page-slot"></div>`;
+  const backBtn = document.getElementById('pan-back');
+  if (backBtn) backBtn.onclick = () => { panelCtx = null; };
+  const slot = document.getElementById('pan-page-slot');
+  const opener = makePanelOpener(ctx.getEditor, ctx.getDoc, ctx.afterChange);
+  opener(id, slot);
+}
+
 /* ---------- v2.3.2 共享面板生成器：今日/专题放大版的编辑工具面板 ---------- */
 function makePanelOpener(getEditor, getDoc, afterChange) {
   return (id, slot) => {
-    const editor = getEditor();
-    const doc = getDoc();
-    if (!doc || !editor) return;
+    const editor = (typeof getEditor === 'function' && getEditor()) || null;
+    const doc = (typeof getDoc === 'function' && getDoc()) || null;
+    if (!doc && id !== 'bulk') return; // v3.2：面板页里 editor 可为空；批量添加不依赖 doc
     if (id === 'tpl') {
       slot.innerHTML = `<div class="pan-lbl">模板（仅名称）</div>
         <div class="tpl-names">${TODO_TEMPLATES.map((t) => `<button class="chip-btn ${doc.templateId === t.id ? 'on' : ''}" data-tpl="${t.id}">${esc(t.name)}</button>`).join('')}</div>`;
@@ -810,7 +841,7 @@ function makePanelOpener(getEditor, getDoc, afterChange) {
         const b = e.target.closest('[data-tpl]');
         if (!b) return;
         doc.templateId = b.dataset.tpl;
-        editor.setPaperAppearance(paperClassOf(doc.templateId));
+        if (editor) editor.setPaperAppearance(paperClassOf(doc.templateId));
         const pg = slot.closest('.todo-page');
         if (pg) {
           pg.className = pg.className.split(/\s+/).filter((c) => !/^tpl-/.test(c) && !/^ps-/.test(c)).join(' ') + ' ' + paperClassOf(doc.templateId);

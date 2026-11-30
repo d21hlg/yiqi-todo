@@ -425,3 +425,38 @@ button, select, input { max-width: 100%; }
   .today-action-row .btn, .today-action-row input { height: 28px; padding: 3px 4px; font-size: 11px; }
   .today-date-text, .today-week-text { font-size: 12px; }
 }
+
+/* ================= v3.2 底部固定一级功能栏（手机端）：位置不随 task 数量变化 ================= */
+@media (max-width: 859px) {
+  .todo-bottom-actions {
+    position: fixed;
+    left: 0; right: 0;
+    bottom: calc(46px + env(safe-area-inset-bottom)); /* 悬于底部 tabbar 之上，适配 iPhone safe-area */
+    z-index: 28;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    width: 100%; max-width: 100%;
+    margin: 0;
+    padding: 6px 8px;
+    background: #fff;
+    border: none; border-top: 1px solid rgba(0,0,0,.08); border-radius: 0;
+    box-shadow: 0 -2px 8px rgba(0,0,0,.04);
+    overflow: hidden;
+  }
+  .todo-bottom-actions .btn {
+    width: 100%; min-width: 0; height: 34px;
+    padding: 4px 4px; font-size: 12px; line-height: 1.2;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  /* 给固定底栏预留空间，最后一条 task 不被遮挡 */
+  .todo-page, .edit-main { padding-bottom: 64px; }
+  #view { padding-bottom: 150px; }
+}
+@media (max-width: 390px) {
+  .todo-bottom-actions { gap: 4px; padding-left: 6px; padding-right: 6px; }
+  .todo-bottom-actions .btn { height: 32px; font-size: 11px; padding-left: 2px; padding-right: 2px; }
+}
+/* v3.2 面板独立页 */
+.panel-head { margin-bottom: 10px; }
+.panel-page-slot { padding: 12px 14px; }

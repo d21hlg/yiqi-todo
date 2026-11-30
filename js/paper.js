@@ -350,6 +350,21 @@ export function createPaperEditor(opts) {
   }
 
   /* v2.7 统一删除：先把焦点转移到相邻行（仍存在），再删当前行 → 键盘不收回、页面不跳动 */
+  /* v3.2：删除整条 task —— 焦点先行转移(preventScroll) + 外科删除 + rAF 复原焦点与滚动位置，
+     全程不 blur、不 scrollIntoView、不收键盘、页面不跳动 */
+  function deleteWholeRowPreserveKeyboard(row) {
+    const sy = window.scrollY || 0;
+    deleteRowPreserveFocus(row.key);
+    requestAnimationFrame(() => {
+      if ((window.scrollY || 0) !== sy) { try { window.scrollTo(0, sy); } catch (e) { /* noop */ } }
+      const el2 = elByKey(activeRowKey);
+      const ae = document.activeElement;
+      if (el2 && ae !== el2 && !(el2.contains && el2.contains(ae))) {
+        try { el2.focus({ preventScroll: true }); } catch (e) { el2.focus(); }
+      }
+    });
+  }
+
   function deleteRowPreserveFocus(key) {
     const idx = rowIdx(key);
     if (idx < 0) return;
@@ -798,12 +813,12 @@ export function createPaperEditor(opts) {
 
   /* v2.6.2 行首删除键统一规则：标题行按标题语义，普通行按层级语义 */
   function deleteBackwardAtStart(row, el) {
-    // v3.0：空文本行 + 行首删除键 → 直接删除整行（不分层级/勾选态），焦点移交相邻行，
-    // 键盘不收、页面不跳、不弹编辑栏；无相邻行时 deleteRowPreserveFocus 会插入新空行并保持焦点
+    // v3.0/v3.2：空文本行且【无勾选框】→ 直接删整行（保键盘保滚动）。
+    // 带勾选框的空行走下面的分层链路：第一次删框 → 第二次升级/删除（规范十一）。
     const isEmptyRow = !(row.segs.some((sg) => (sg.t || '').trim()) || String(row.plain || '').trim());
-    if (isEmptyRow) {
+    if (isEmptyRow && row.hasCheckbox === false) {
       console.log('[TaskDeleteBackward] empty row deleted, preserve keyboard:', row.key);
-      deleteRowPreserveFocus(row.key);
+      deleteWholeRowPreserveKeyboard(row);
       return true;
     }
     const isH1 = row.textType === 'heading1';
@@ -825,10 +840,15 @@ export function createPaperEditor(opts) {
       if (prH2) rerenderRowChrome(prH2.key);
       finish(); toast('已删除圆圈（仍是二级标题）'); return true;
     }
-    if (isH2 && !hasCk) { row.textType = 'heading1'; row.level = 1; row.parentId = ''; row.hasCheckbox = false; row.completed = false; row.countInProgress = false; rerenderRowChrome(row.key); finish(); toast('已变为一级标题'); return true; }
+    // v3.2：heading2 无框再删 = 切换为 heading1（文本保留、不强制加框、计入统计、键盘不收）
+    if (isH2 && !hasCk) { row.textType = 'heading1'; row.level = 1; row.parentId = ''; row.hasCheckbox = false; row.completed = false; row.countInProgress = true; rerenderRowChrome(row.key); finish(); toast('已切换为一级标题'); return true; }
     if (isH1 && hasCk) { row.hasCheckbox = false; row.completed = false; rerenderRowChrome(row.key); finish(); toast('已删除勾选框（仍是一级标题）'); return true; }
-    // v2.6.5 重点：一级标题无框 + 行首删除 = 受控合并到上一条（不删自己前先降级、不依赖浏览器默认合并）
-    if (isH1 && !hasCk) { mergeIntoPrevious(row); return true; }
+    // v3.2：heading1 无框再删 = 删除整条 task（焦点移交上一条/下一条，键盘不收，页面不跳）
+    if (isH1 && !hasCk) {
+      console.log('[TaskDeleteBackward] heading1 without checkbox → delete whole row:', row.key);
+      deleteWholeRowPreserveKeyboard(row);
+      return true;
+    }
     if (!isH1 && !isH2) {
       if (hasCk) {
         if (row.level === 2) {
@@ -842,12 +862,18 @@ export function createPaperEditor(opts) {
         else { row.hasCheckbox = false; row.completed = false; row.countInProgress = false; rerenderRowChrome(row.key); finish(); toast('已删除勾选框（文字保留）'); }
         return true;
       }
+      // v3.2：二级任务（无勾选框）再删 = 切换为一级（文本保留、焦点保留、键盘不收）
+      if (row.level === 2) {
+        row.level = 1; row.parentId = '';
+        rerenderRowChrome(row.key); finish(); toast('已切换为一级任务');
+        return true;
+      }
       const hasText = row.segs.some((sg) => (sg.t || '').trim()) || String(row.plain || '').trim();
       if (hasText) {
         console.log('[TaskDeleteBackward] normal task has text, do not delete task:', row.key);
-        return true; // 拦截：有文字的无框行不允许 Backspace 删整条/误合并
+        return true; // 拦截：有文字的普通无框行不允许 Backspace 删整条/误合并
       }
-      deleteRowPreserveFocus(row.key);
+      deleteWholeRowPreserveKeyboard(row);
       toast('已删除空文本行');
       return true;
     }
@@ -975,9 +1001,11 @@ export function createPaperEditor(opts) {
         一级下属二级 = 其后连续的二级任务（直到下一个计入统计的一级任务为止） */
   function isL2Row(r) { return !!r && (r.level === 2 || r.textType === 'heading2'); }
   function isCountedRow(r) {
-    if (!r || r.hasCheckbox === false) return false;
-    if (isL2Row(r)) return false;
-    if (r.textType === 'heading1') return true;
+    if (!r) return false;
+    if (r.textType === 'heading2') return false;
+    if (r.level === 2) return false;
+    if (r.textType === 'heading1') return r.hasCheckbox !== false || r.countInProgress === true; // v3.2
+    if (r.hasCheckbox === false) return false;
     return r.countInProgress !== false;
   }
   function childHeading2Rows(idx1) {

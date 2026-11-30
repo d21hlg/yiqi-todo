@@ -134,10 +134,11 @@ export function normalizeTask(task) {
    - normal：hasCheckbox !== false 且 countInProgress !== false 才计入 */
 export function shouldCountTaskInProgress(task) {
   if (!task || typeof task !== 'object') return false;
-  if (task.hasCheckbox === false) return false;
   if (task.textType === 'heading2') return false;
-  if (task.level === 2) return false; // v2.9：二级任务不参与任务量计算
-  if (task.textType === 'heading1') return true;
+  if (task.level === 2) return false;
+  // v3.2：heading1 无框但 countInProgress=true（由二级升级而来）也计入任务量
+  if (task.textType === 'heading1') return task.hasCheckbox !== false || task.countInProgress === true;
+  if (task.hasCheckbox === false) return false;
   return task.countInProgress !== false;
 }
 /* v2.9：二级任务 = level2（圆形）或 textType heading2 */
