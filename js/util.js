@@ -136,35 +136,37 @@ export function shouldCountTaskInProgress(task) {
   if (!task || typeof task !== 'object') return false;
   if (task.hasCheckbox === false) return false;
   if (task.textType === 'heading2') return false;
+  if (task.level === 2) return false; // v2.9：二级任务不参与任务量计算
   if (task.textType === 'heading1') return true;
   return task.countInProgress !== false;
 }
-/* 一级标题下属的连续二级标题（直到下一个 heading1 为止） */
+/* v2.9：二级任务 = level2（圆形）或 textType heading2 */
+export function isLevel2Task(task) {
+  return !!task && (task.level === 2 || task.textType === 'heading2');
+}
+/* 一级任务下属的连续二级任务（带勾选控件的），直到下一个计入统计的一级任务为止 */
 export function childHeading2Tasks(tasks, h1Index) {
   const out = [];
   for (let j = h1Index + 1; j < (tasks || []).length; j++) {
     const t = tasks[j];
     if (!t) continue;
-    if (t.textType === 'heading1') break;
-    if (t.textType === 'heading2') out.push(t);
+    if (shouldCountTaskInProgress(t)) break;
+    if (isLevel2Task(t) && t.hasCheckbox !== false) out.push(t);
   }
   return out;
 }
 export function findParentHeading1Index(tasks, idx) {
   for (let j = idx - 1; j >= 0; j--) {
-    if (tasks[j] && tasks[j].textType === 'heading1') return j;
+    if (shouldCountTaskInProgress(tasks[j])) return j;
   }
   return -1;
 }
-/* 统计口径下单条任务是否算完成（heading1 走子级聚合） */
+/* 统计口径下单条一级任务是否算完成：下属二级全完成 → 视为完成；无下属二级 → 按自身 completed */
 export function isTaskDoneInStats(tasks, idx) {
   const t = (tasks || [])[idx];
   if (!t) return false;
-  if (t.textType === 'heading1') {
-    const kids = childHeading2Tasks(tasks, idx);
-    if (kids.length) return kids.every((k) => !!k.completed);
-    return !!t.completed;
-  }
+  const kids = childHeading2Tasks(tasks, idx);
+  if (kids.length) return kids.every((k) => !!k.completed);
   return !!t.completed;
 }
 function countedStat(tasks) {

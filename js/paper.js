@@ -75,12 +75,9 @@ export function createPaperEditor(opts) {
         <span class="tool-close" id="pe-close" title="收起编辑栏">×</span>
       </div>
       <div class="tool-l1">
-        <button class="tool-btn l1 chip-b" data-fmt="b" title="加粗（无选中文字时作用于整条 task）">B</button>
         <button class="tool-btn l1 chip-i" data-fmt="i" title="斜体">I</button>
         <button class="tool-btn l1 chip-u" data-fmt="u" title="下划线（点击循环）">U</button>
         <button class="tool-btn l1 chip-s" data-fmt="s" title="删除线">S</button>
-        <button class="tool-btn l1 tt-h1" data-ttb="heading1" title="一级标题：计入任务总数；再点一次还原普通文字">一级</button>
-        <button class="tool-btn l1 tt-h2" data-ttb="heading2" title="二级标题：不计入总数，其完成状态联动所属一级标题；再点一次还原普通文字">二级</button>
         <button class="tool-btn l1" data-pan="size" title="字号">字号</button>
         <button class="tool-btn l1" data-pan="color" title="文字颜色">文字色</button>
         <button class="tool-btn l1" data-pan="bg" title="文字背景色">背景色</button>
@@ -671,14 +668,14 @@ export function createPaperEditor(opts) {
       row.completed = !row.completed; // 仅切换完成 + 进度 + 保存，不弹编辑栏
       const touched = [key];
       const idxC = rowIdx(key);
-      if (row.textType === 'heading1') {
-        // 手动勾一级：有子二级 → 级联全部子级；无子级只改自己（规范十四）
-        const kids = childHeading2Rows(idxC);
-        kids.forEach((k) => { k.completed = row.completed; touched.push(k.key); });
-      } else if (row.textType === 'heading2') {
-        // 勾二级：按所属一级下全部二级的完成状态，自动更新一级 completed（规范十三）
+      if (isL2Row(row)) {
+        // v2.9 勾二级任务：按所属一级下全部二级的完成状态，自动更新一级 completed
         const p = refreshParentHeading1(idxC);
         if (p) touched.push(p.key);
+      } else if (isCountedRow(row)) {
+        // v2.9 手动勾一级：有子二级 → 级联全部子级；无子级只改自己
+        const kids = childHeading2Rows(idxC);
+        kids.forEach((k) => { k.completed = row.completed; touched.push(k.key); });
       }
       touched.forEach((k) => rerenderRow(k, null));
       if (wasActive && elc) { const el2 = elByKey(key); if (el2) { el2.focus({ preventScroll: true }); setCaret(el2, Math.max(0, off)); } }
@@ -953,17 +950,25 @@ export function createPaperEditor(opts) {
     syncTarget();
     emit();
   }
-  /* v2.8 标题联动：一级标题下连续二级标题（到下一个一级为止） */
+  /* v2.9 任务量口径：二级任务(level2/heading2)不计入，一级任务计入；
+        一级下属二级 = 其后连续的二级任务（直到下一个计入统计的一级任务为止） */
+  function isL2Row(r) { return !!r && (r.level === 2 || r.textType === 'heading2'); }
+  function isCountedRow(r) {
+    if (!r || r.hasCheckbox === false) return false;
+    if (isL2Row(r)) return false;
+    if (r.textType === 'heading1') return true;
+    return r.countInProgress !== false;
+  }
   function childHeading2Rows(idx1) {
     const out = [];
     for (let j = idx1 + 1; j < rows.length; j++) {
-      if (rows[j].textType === 'heading1') break;
-      if (rows[j].textType === 'heading2') out.push(rows[j]);
+      if (isCountedRow(rows[j])) break;
+      if (isL2Row(rows[j]) && rows[j].hasCheckbox !== false) out.push(rows[j]);
     }
     return out;
   }
   function parentHeading1Idx(idx) {
-    for (let j = idx - 1; j >= 0; j--) { if (rows[j].textType === 'heading1') return j; }
+    for (let j = idx - 1; j >= 0; j--) { if (isCountedRow(rows[j])) return j; }
     return -1;
   }
   function refreshParentHeading1(idx) {
