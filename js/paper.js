@@ -798,6 +798,14 @@ export function createPaperEditor(opts) {
 
   /* v2.6.2 行首删除键统一规则：标题行按标题语义，普通行按层级语义 */
   function deleteBackwardAtStart(row, el) {
+    // v3.0：空文本行 + 行首删除键 → 直接删除整行（不分层级/勾选态），焦点移交相邻行，
+    // 键盘不收、页面不跳、不弹编辑栏；无相邻行时 deleteRowPreserveFocus 会插入新空行并保持焦点
+    const isEmptyRow = !(row.segs.some((sg) => (sg.t || '').trim()) || String(row.plain || '').trim());
+    if (isEmptyRow) {
+      console.log('[TaskDeleteBackward] empty row deleted, preserve keyboard:', row.key);
+      deleteRowPreserveFocus(row.key);
+      return true;
+    }
     const isH1 = row.textType === 'heading1';
     const isH2 = row.textType === 'heading2';
     const hasCk = row.hasCheckbox !== false;

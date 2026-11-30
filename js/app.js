@@ -482,9 +482,10 @@ function renderDaily() {
       </div>
       ${dayTodo ? `<div id="daily-mount"></div>
         <div class="card todo-bottom-actions" id="d-bottom">
+          <button class="btn" data-pinbtn>${dayTodo.isPinned ? '取消置顶' : '整篇置顶'}</button>
+          <button class="btn" data-bpan="bulk">批量添加</button>
           <button class="btn" data-bpan="tpl">模板</button>
           <button class="btn" data-bpan="share">共享</button>
-          <button class="btn" data-bpan="more">更多</button>
         </div>
         <div class="tool-pan pan-slot" id="d-bslot" hidden></div>
         <div class="daily-open-row"><a class="btn sm" href="#/edit/${dayTodo.id}">整篇设置 / 跳转详情页 ›</a></div>`
@@ -536,7 +537,8 @@ function renderDaily() {
     onChange: (payload) => { updateProgressDom('d', payload.tasks); scheduleDailySave(); }
   });
   bindBottomActions('d-bottom', 'd-bslot',
-    makePanelOpener(() => state.daily.editor, () => (dailySave && dailySave.doc) || dayTodo, () => scheduleDailySave()));
+    makePanelOpener(() => state.daily.editor, () => (dailySave && dailySave.doc) || dayTodo, () => scheduleDailySave()),
+    { getDoc: () => (dailySave && dailySave.doc) || dayTodo, afterChange: () => scheduleDailySave() });
   dailySave = { timer: 0, dirty: false, doc: dayTodo, editor: state.daily.editor };
   window.__flushDailySave = flushDailySave;
 }
@@ -692,8 +694,7 @@ function renderCate() {
         <select id="c-pick" class="cat-input" style="max-width:40%">
           ${sortTopicTodos(list).map((t) => `<option value="${t.id}" ${t.id === doc.id ? 'selected' : ''}>${esc(getTodoTitlePreview(t, 18))}</option>`).join('')}
         </select>
-        <button class="btn sm" id="c-pin">${doc.isPinned ? '取消置顶' : '置顶'}</button>
-        <a class="btn sm" href="#/edit/${doc.id}">修改 / 模板 / 共享 ›</a>
+        <a class="btn sm" href="#/edit/${doc.id}">修改 / 整篇设置 ›</a>
       </div>
       <div class="todo-page ${paperClassOf(doc.templateId)}" id="c-page">
         <div class="card progress-card mini-progress">
@@ -703,23 +704,16 @@ function renderCate() {
         </div>
         <div id="cate-mount"></div>
         <div class="card todo-bottom-actions" id="c-bottom">
+          <button class="btn" data-pinbtn>${doc.isPinned ? '取消置顶' : '整篇置顶'}</button>
+          <button class="btn" data-bpan="bulk">批量添加</button>
           <button class="btn" data-bpan="tpl">模板</button>
           <button class="btn" data-bpan="share">共享</button>
-          <button class="btn" data-bpan="more">更多</button>
         </div>
         <div class="tool-pan pan-slot" id="c-bslot" hidden></div>
       </div>`;
     document.getElementById('c-pick').onchange = (e) => {
       state.pref.lastCateTodoId = e.target.value;
       setMeta('viewPref', state.pref);
-      renderCate();
-    };
-    document.getElementById('c-pin').onclick = async () => {
-      doc.isPinned = !doc.isPinned;
-      doc.pinnedAt = doc.isPinned ? new Date().toISOString() : '';
-      doc.updateTime = Date.now();
-      await TodoRepository.updateTodo(doc);
-      toast(doc.isPinned ? '已置顶' : '已取消置顶');
       renderCate();
     };
     const editor = createPaperEditor({
@@ -731,7 +725,8 @@ function renderCate() {
       onChange: (payload) => { updateProgressDom('c', payload.tasks); scheduleCateSave(); }
     });
     bindBottomActions('c-bottom', 'c-bslot',
-      makePanelOpener(() => state.cate.editor, () => (cateSave && cateSave.doc) || doc, () => scheduleCateSave()));
+      makePanelOpener(() => state.cate.editor, () => (cateSave && cateSave.doc) || doc, () => scheduleCateSave()),
+      { getDoc: () => (cateSave && cateSave.doc) || doc, afterChange: () => scheduleCateSave() });
     cateSave = { timer: 0, dirty: false, doc, editor };
     state.cate.doc = doc;
     state.cate.editor = editor;
@@ -762,7 +757,7 @@ function renderCate() {
 }
 
 /* ---------- v2.4 Todo 下方独立设置区（模板/共享/更多），与文字编辑栏分离 ---------- */
-function bindBottomActions(barId, slotId, opener) {
+function bindBottomActions(barId, slotId, opener, pinInfo) {
   const bar = document.getElementById(barId);
   const slot = document.getElementById(slotId);
   if (!bar || !slot) return;
@@ -784,6 +779,21 @@ function bindBottomActions(barId, slotId, opener) {
     slot.hidden = false;
     opener(id, slot);
   });
+  // v3.0：整篇置顶 = 一级入口（与 批量添加/模板/共享 同行）
+  const pb = bar.querySelector('[data-pinbtn]');
+  if (pb && pinInfo) {
+    pb.onclick = async () => {
+      const d0 = pinInfo.getDoc && pinInfo.getDoc();
+      if (!d0) { toast('尚未创建，无法置顶'); return; }
+      d0.isPinned = !d0.isPinned;
+      d0.pinnedAt = d0.isPinned ? new Date().toISOString() : '';
+      pb.textContent = d0.isPinned ? '取消置顶' : '整篇置顶';
+      const sp = document.getElementById('e-pin');
+      if (sp) sp.textContent = d0.isPinned ? '取消置顶' : '置顶（专题缩小版顶部）';
+      await pinInfo.afterChange();
+      toast(d0.isPinned ? '已置顶' : '已取消置顶');
+    };
+  }
 }
 
 /* ---------- v2.3.2 共享面板生成器：今日/专题放大版的编辑工具面板 ---------- */
@@ -828,7 +838,7 @@ function makePanelOpener(getEditor, getDoc, afterChange) {
         if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(() => toast('邀请码已复制：' + txt), () => toast('邀请码：' + txt));
         else toast('邀请码：' + txt);
       };
-    } else if (id === 'more') {
+    } else if (id === 'bulk' || id === 'more') {
       renderBulkPanel(slot);
     }
   };
@@ -961,10 +971,10 @@ async function renderEdit(idOrNew, params) {
     <div class="edit-layout">
       <div class="edit-main"><div id="pe-mount"></div>
         <div class="card todo-bottom-actions" id="e-bottom">
+          ${!isNew ? `<button class="btn" data-pinbtn>${doc.isPinned ? '取消置顶' : '整篇置顶'}</button>` : ''}
+          <button class="btn" data-bpan="bulk">批量添加</button>
           <button class="btn" data-bpan="tpl">模板</button>
           <button class="btn" data-bpan="share">共享</button>
-          <button class="btn" data-bpan="more">更多</button>
-          ${!isNew ? '<button class="btn" data-pin="1">置顶</button>' : ''}
         </div>
         <div class="tool-pan pan-slot" id="e-bslot" hidden></div>
       </div>
@@ -1018,9 +1028,8 @@ async function renderEdit(idOrNew, params) {
   state.edit.editor = editor;
   wrapPageClass();
   bindBottomActions('e-bottom', 'e-bslot',
-    makePanelOpener(() => state.edit.editor, () => cur, () => { state.edit.dirty = true; scheduleAutoSave(); }));
-  const bpin = document.querySelector('#e-bottom [data-pin]');
-  if (bpin) bpin.onclick = () => { const p = document.getElementById('e-pin'); if (p) p.onclick(); };
+    makePanelOpener(() => state.edit.editor, () => cur, () => { state.edit.dirty = true; scheduleAutoSave(); }),
+    { getDoc: () => cur, afterChange: async () => { state.edit.dirty = true; await saveNow('silent'); } });
 
   // 桌面端把「编辑工具」模块移到右侧栏（移动端保持在纸张下方）
   const toolsEl = document.getElementById('pe-tools');
