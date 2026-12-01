@@ -835,8 +835,22 @@ function makePanelOpener(getEditor, getDoc, afterChange) {
     const doc = (typeof getDoc === 'function' && getDoc()) || null;
     if (!doc && id !== 'bulk') return; // v3.2：面板页里 editor 可为空；批量添加不依赖 doc
     if (id === 'tpl') {
-      slot.innerHTML = `<div class="pan-lbl">模板（仅名称）</div>
-        <div class="tpl-names">${TODO_TEMPLATES.map((t) => `<button class="chip-btn ${doc.templateId === t.id ? 'on' : ''}" data-tpl="${t.id}">${esc(t.name)}</button>`).join('')}</div>`;
+      // v3.3：点击模板名称 → 套用并在下方显示缩小版预览（标题「今日任务」/ task「修改模板」）；
+      // 预览复用正式样式类（paper + tpl-* + ps-* + todo-title-input + task-row），字体格式与当篇 todo 一致
+      const paintTplPreview = (tplId) => {
+        const pv = slot.querySelector('#tpl-preview');
+        if (!pv) return;
+        const meta = TODO_TEMPLATES.find((t) => t.id === tplId) || TODO_TEMPLATES[0];
+        pv.innerHTML = `
+          <div class="paper tpl-preview-paper ${esc(meta.cls || '')} ps-${esc(meta.paper || 'plain')}">
+            <div class="todo-title-input todo-title-static">今日任务</div>
+            <div class="task-row level-1 tpl-preview-row"><span class="pcheck"></span><div class="task-content">修改模板</div></div>
+          </div>`;
+      };
+      slot.innerHTML = `<div class="pan-lbl">模板（点击名称即套用，下方为缩小预览）</div>
+        <div class="tpl-names tpl-names-grid">${TODO_TEMPLATES.map((t) => `<button class="chip-btn ${doc.templateId === t.id ? 'on' : ''}" data-tpl="${t.id}">${esc(t.name)}</button>`).join('')}</div>
+        <div class="tpl-preview-panel" id="tpl-preview"></div>`;
+      paintTplPreview(doc.templateId);
       slot.onclick = (e) => {
         const b = e.target.closest('[data-tpl]');
         if (!b) return;
@@ -847,6 +861,7 @@ function makePanelOpener(getEditor, getDoc, afterChange) {
           pg.className = pg.className.split(/\s+/).filter((c) => !/^tpl-/.test(c) && !/^ps-/.test(c)).join(' ') + ' ' + paperClassOf(doc.templateId);
         }
         slot.querySelectorAll('[data-tpl]').forEach((x) => x.classList.toggle('on', x === b));
+        paintTplPreview(doc.templateId);
         afterChange();
       };
     } else if (id === 'share') {

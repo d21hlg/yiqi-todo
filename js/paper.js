@@ -318,10 +318,19 @@ export function createPaperEditor(opts) {
       ev.stopPropagation();
       const btn = ev.target.closest ? ev.target.closest('[data-mm]') : null;
       const k = activeTaskMenuKey;
-      closeTaskMoreMenu();
-      if (!btn || !k) return;
+      if (!btn || !k) { closeTaskMoreMenu(); return; }
       const row = rowByKey(k);
-      if (!row) return;
+      if (!row) { closeTaskMoreMenu(); return; }
+      // v3.3：删除任务改为「原地二次点击确认」——原生 window.confirm 会导致键盘下滑/收键盘
+      if (btn.dataset.mm === 'del' && !btn.classList.contains('confirming')) {
+        btn.classList.add('confirming');
+        btn.textContent = '再点一次确认删除';
+        clearTimeout(m._cfmTimer);
+        m._cfmTimer = setTimeout(() => closeTaskMoreMenu(), 3000);
+        return; // 不关菜单、不删除；3 秒内再点一次才删
+      }
+      clearTimeout(m._cfmTimer);
+      closeTaskMoreMenu();
       if (btn.dataset.mm === 'copy') {
         const idx = rowIdx(k);
         const copy = newRow(null, 0);
@@ -342,8 +351,7 @@ export function createPaperEditor(opts) {
         if (ce) { ce.focus({ preventScroll: true }); setCaret(ce, (ce.textContent || '').length); }
         toast('已复制一条任务');
       } else {
-        if (!window.confirm('确定删除这条任务吗？')) return; // 明确二次确认后才删
-        deleteRowPreserveFocus(k);
+        deleteWholeRowPreserveKeyboard(row); // v3.3：删整条走保键盘/保滚动通道
         toast('已删除任务');
       }
     });
@@ -352,17 +360,27 @@ export function createPaperEditor(opts) {
   /* v2.7 统一删除：先把焦点转移到相邻行（仍存在），再删当前行 → 键盘不收回、页面不跳动 */
   /* v3.2：删除整条 task —— 焦点先行转移(preventScroll) + 外科删除 + rAF 复原焦点与滚动位置，
      全程不 blur、不 scrollIntoView、不收键盘、页面不跳动 */
+  /* 隐藏键盘保活输入框兜底（规范要求四.4）：删除期间焦点不落 body，避免移动端收键盘 */
+  function focusKeyboardKeeper() {
+    const k = document.getElementById('keyboard-keeper');
+    if (!k || !k.focus) return;
+    try { k.focus({ preventScroll: true }); } catch (e) { try { k.focus(); } catch (e2) { /* noop */ } }
+  }
   function deleteWholeRowPreserveKeyboard(row) {
     const sy = window.scrollY || 0;
+    const ae0 = document.activeElement;
+    const editingInside = ae0 && ae0.closest && ae0.closest('#pe-rows');
+    if (!editingInside) focusKeyboardKeeper();
     deleteRowPreserveFocus(row.key);
-    requestAnimationFrame(() => {
+    const settle = () => {
       if ((window.scrollY || 0) !== sy) { try { window.scrollTo(0, sy); } catch (e) { /* noop */ } }
       const el2 = elByKey(activeRowKey);
       const ae = document.activeElement;
       if (el2 && ae !== el2 && !(el2.contains && el2.contains(ae))) {
         try { el2.focus({ preventScroll: true }); } catch (e) { el2.focus(); }
       }
-    });
+    };
+    requestAnimationFrame(() => { settle(); requestAnimationFrame(settle); });
   }
 
   function deleteRowPreserveFocus(key) {
@@ -813,10 +831,12 @@ export function createPaperEditor(opts) {
 
   /* v2.6.2 行首删除键统一规则：标题行按标题语义，普通行按层级语义 */
   function deleteBackwardAtStart(row, el) {
-    // v3.0/v3.2：空文本行且【无勾选框】→ 直接删整行（保键盘保滚动）。
-    // 带勾选框的空行走下面的分层链路：第一次删框 → 第二次升级/删除（规范十一）。
+    // v3.0/v3.2/v3.3：普通一级空行（无勾选框）→ 直接删整行（保键盘保滚动）。
+    // heading1/heading2/level2 结构行以及带勾选框的空行必须走下面的分层链路：
+    // 第一次删框 → 第二次 升一级(二级/heading2)或删除整条(一级/heading1)（规范十一）
     const isEmptyRow = !(row.segs.some((sg) => (sg.t || '').trim()) || String(row.plain || '').trim());
-    if (isEmptyRow && row.hasCheckbox === false) {
+    if (isEmptyRow && row.hasCheckbox === false
+      && row.textType !== 'heading1' && row.textType !== 'heading2' && row.level !== 2) {
       console.log('[TaskDeleteBackward] empty row deleted, preserve keyboard:', row.key);
       deleteWholeRowPreserveKeyboard(row);
       return true;

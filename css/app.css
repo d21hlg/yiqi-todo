@@ -76,12 +76,14 @@ body.no-tab #view { padding-bottom: 130px; }
 }
 
 .progress-card {
-  background: linear-gradient(135deg, #cfeecf, #a9dea9 55%, #83cd90);
-  border: none; color: #fff;
+  /* v3.3：进度卡/进度条颜色全部走主题变量（data-theme → --primary 系列），随主题切换，不写死色值 */
+  background: var(--primary-soft);
+  border: 1px solid var(--line); color: var(--primary-deep);
 }
-.progress-card .pct { font-size: 30px; font-weight: 800; }
-.progress-track { height: 10px; border-radius: 999px; background: rgba(255,255,255,.45); overflow: hidden; margin-top: 8px; }
-.progress-fill { height: 100%; border-radius: 999px; background: #fff; transition: width .3s; }
+.progress-card .pct { font-size: 30px; font-weight: 800; color: var(--primary-deep); }
+.progress-card .row span { color: var(--primary-deep); }
+.progress-track { height: 10px; border-radius: 999px; background: rgba(0,0,0,.06); overflow: hidden; margin-top: 8px; }
+.progress-fill { height: 100%; border-radius: 999px; background: var(--primary); transition: width .3s; }
 
 .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 .chip {
@@ -460,3 +462,28 @@ button, select, input { max-width: 100%; }
 /* v3.2 面板独立页 */
 .panel-head { margin-bottom: 10px; }
 .panel-page-slot { padding: 12px 14px; }
+
+
+/* ================= v3.3 模板预览 / 键盘保活 / 菜单二次确认 ================= */
+.tpl-names-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.tpl-names-grid .chip-btn { height: 30px; padding: 2px 6px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tpl-preview-panel { margin-top: 10px; display: flex; justify-content: center; }
+.tpl-preview-paper {
+  width: 100%; max-width: 320px; height: 210px;
+  overflow: hidden; box-sizing: border-box;
+  transform-origin: top center;
+  pointer-events: none;
+}
+.todo-title-static { border: none !important; background: transparent !important; outline: none; pointer-events: none; width: 100%; height: auto; min-height: 0; box-shadow: none !important; }
+.tpl-preview-row { pointer-events: none; }
+.keyboard-keeper-input {
+  position: fixed; left: 0; bottom: 0;
+  width: 1px; height: 1px; opacity: 0;
+  pointer-events: none; border: 0; padding: 0; margin: 0;
+  transform: translateY(200%);
+}
+.task-more-menu [data-mm="del"].confirming { background: var(--danger, #e07a6b); color: #fff; }
+@media (max-width: 390px) {
+  .tpl-preview-paper { height: 180px; max-width: 300px; }
+  .tpl-names-grid .chip-btn { height: 28px; font-size: 11px; }
+}
