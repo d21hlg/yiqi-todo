@@ -351,7 +351,7 @@ export function createPaperEditor(opts) {
         if (ce) { ce.focus({ preventScroll: true }); setCaret(ce, (ce.textContent || '').length); }
         toast('已复制一条任务');
       } else {
-        deleteWholeRowPreserveKeyboard(row); // v3.3：删整条走保键盘/保滚动通道
+        deleteSingleTaskPreserveKeyboardAndScroll(row); // v3.3：删整条走保键盘/保滚动通道
         toast('已删除任务');
       }
     });
@@ -366,21 +366,47 @@ export function createPaperEditor(opts) {
     if (!k || !k.focus) return;
     try { k.focus({ preventScroll: true }); } catch (e) { try { k.focus(); } catch (e2) { /* noop */ } }
   }
-  function deleteWholeRowPreserveKeyboard(row) {
-    const sy = window.scrollY || 0;
+  /* v3.4 统一安全删除入口：所有"删除单条 task"路径（⋯菜单二次确认 / Backspace 分层 / 空行快捷删除 /
+     heading1 无框删除整条）都必须走这里。全程：不 blur、不清 activeTaskId、不 scrollIntoView、
+     不做整页回顶；焦点先行转移(preventScroll) → 外科删除 → 三重 rAF 复原滚动+焦点；
+     visualViewport 明显变化（键盘开合）时不与系统滚动对抗，只做监听兜底复原。 */
+  function deleteSingleTaskPreserveKeyboardAndScroll(row) {
+    const sc = document.querySelector('[data-task-scroll-container="true"]');
+    const sy = sc ? (sc.scrollTop || 0) : (window.scrollY || 0);
+    const vvh = (window.visualViewport && window.visualViewport.height) || window.innerHeight;
     const ae0 = document.activeElement;
     const editingInside = ae0 && ae0.closest && ae0.closest('#pe-rows');
-    if (!editingInside) focusKeyboardKeeper();
-    deleteRowPreserveFocus(row.key);
-    const settle = () => {
-      if ((window.scrollY || 0) !== sy) { try { window.scrollTo(0, sy); } catch (e) { /* noop */ } }
+    if (!editingInside) focusKeyboardKeeper(); // 兜底 keyboard-keeper：焦点不在编辑区时防浏览器收回 body
+    deleteRowPreserveFocus(row.key);           // 焦点先行转移 → 删数据 → 删 DOM（外科式，绝不整列表重建）
+    const restoreAndFocus = () => {
+      const vvNow = (window.visualViewport && window.visualViewport.height) || window.innerHeight;
+      const keyboardChanged = Math.abs(vvNow - vvh) > 20;
+      if (sc) {
+        if (sc.scrollTop !== sy) sc.scrollTop = sy;
+      } else if (!keyboardChanged && (window.scrollY || 0) !== sy) {
+        try { window.scrollTo(0, sy); } catch (e) { /* noop */ }
+      }
       const el2 = elByKey(activeRowKey);
       const ae = document.activeElement;
       if (el2 && ae !== el2 && !(el2.contains && el2.contains(ae))) {
         try { el2.focus({ preventScroll: true }); } catch (e) { el2.focus(); }
       }
     };
-    requestAnimationFrame(() => { settle(); requestAnimationFrame(settle); });
+    requestAnimationFrame(() => {
+      restoreAndFocus();
+      requestAnimationFrame(() => {
+        restoreAndFocus();
+        requestAnimationFrame(restoreAndFocus);
+      });
+    });
+    if (window.visualViewport && window.visualViewport.addEventListener) {
+      const vv = window.visualViewport;
+      const onVV = () => { try { restoreAndFocus(); } catch (e) { /* noop */ } };
+      try {
+        vv.addEventListener('resize', onVV);
+        setTimeout(() => { try { vv.removeEventListener('resize', onVV); } catch (e) { /* noop */ } }, 350);
+      } catch (e) { /* noop */ }
+    }
   }
 
   function deleteRowPreserveFocus(key) {
@@ -838,7 +864,7 @@ export function createPaperEditor(opts) {
     if (isEmptyRow && row.hasCheckbox === false
       && row.textType !== 'heading1' && row.textType !== 'heading2' && row.level !== 2) {
       console.log('[TaskDeleteBackward] empty row deleted, preserve keyboard:', row.key);
-      deleteWholeRowPreserveKeyboard(row);
+      deleteSingleTaskPreserveKeyboardAndScroll(row);
       return true;
     }
     const isH1 = row.textType === 'heading1';
@@ -866,7 +892,7 @@ export function createPaperEditor(opts) {
     // v3.2：heading1 无框再删 = 删除整条 task（焦点移交上一条/下一条，键盘不收，页面不跳）
     if (isH1 && !hasCk) {
       console.log('[TaskDeleteBackward] heading1 without checkbox → delete whole row:', row.key);
-      deleteWholeRowPreserveKeyboard(row);
+      deleteSingleTaskPreserveKeyboardAndScroll(row);
       return true;
     }
     if (!isH1 && !isH2) {
@@ -893,7 +919,7 @@ export function createPaperEditor(opts) {
         console.log('[TaskDeleteBackward] normal task has text, do not delete task:', row.key);
         return true; // 拦截：有文字的普通无框行不允许 Backspace 删整条/误合并
       }
-      deleteWholeRowPreserveKeyboard(row);
+      deleteSingleTaskPreserveKeyboardAndScroll(row);
       toast('已删除空文本行');
       return true;
     }
