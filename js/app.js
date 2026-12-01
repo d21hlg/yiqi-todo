@@ -192,6 +192,7 @@ async function render() {
   await reloadAll();
 
   const route = parts[0] || 'daily';
+  if (route !== 'daily') clearSelMode(); // v3.5：离开今日页清空选择状态
   document.querySelectorAll('#tabbar a').forEach((a) => {
     a.classList.toggle('active', a.dataset.tab === route);
   });
@@ -421,6 +422,7 @@ function renderDaily() {
       doneAll: isTodoCompleted(t)
     };
   }).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  if (state.daily.viewMode !== 'compact') clearSelMode(); // v3.5：切换出缩小版时清空选择状态
   const stat = dayTodo ? getTodoProgress(dayTodo) : null;
   const week = weekUnfinishedDates(state.todos, todayStr());
   console.log('[DailyPage] selectedDate:', d, 'viewMode:', state.daily.viewMode, 'dailyTodo:', dayTodo ? dayTodo.id : null);
@@ -451,17 +453,22 @@ function renderDaily() {
     view.innerHTML = head + weekRow + `
       <div id="d-compact">
         ${compactList.length ? compactList.map((c) => `
-        <div class="card daily-compact-card" data-date="${esc(c.date)}">
+        <div class="card daily-compact-card ${selState.mode ? 'is-selection-mode' : ''} ${selState.ids.has(c.id) ? 'is-selected' : ''}" data-date="${esc(c.date)}" data-sel-id="${esc(c.id)}">
+          ${selState.mode ? `<div class="todo-mini-select-indicator ${selState.ids.has(c.id) ? 'is-selected' : ''}">${selState.ids.has(c.id) ? '✓' : ''}</div>` : ''}
           <div class="dcc-row">
             <span class="dcc-title">${c.doneAll ? '<span class="todo-completed-label">【已完成】</span>' : ''}${esc(c.title)}</span>
             <span class="dcc-stat">完成 ${c.done} / ${c.total} · ${c.percent}%</span>
           </div>
           <div class="progress-track"><div class="progress-fill" style="width:${c.percent}%"></div></div>
         </div>`).join('') : '<div class="empty">还没有带任务的每日 Todo，切回展开视图添加第一条任务</div>'}
-      </div>`;
+      </div>
+      ${selState.mode ? selectionBarHtml() : ''}`;
     bindDailyHead(d);
     bindWeekChips();
-    document.getElementById('d-compact').addEventListener('click', (e) => {
+    const dcomp = document.getElementById('d-compact');
+    if (selState.mode) bindSelectionBar(() => renderDaily());
+    attachLongPressSelect(dcomp, () => renderDaily());
+    dcomp.addEventListener('click', (e) => {
       const card = e.target.closest('.daily-compact-card');
       if (!card) return;
       state.daily.date = card.dataset.date;
@@ -802,6 +809,81 @@ function bindBottomActions(barId, slotId, opener, pinInfo) {
       toast(d0.isPinned ? '已置顶' : '已取消置顶');
     };
   }
+}
+
+/* ---------- v3.5 缩小版长按选择 + 单个/批量删除 ---------- */
+const selState = { mode: false, ids: new Set() };
+let selLpTimer = 0;
+let selLpFired = false;
+function clearSelMode() { selState.mode = false; selState.ids.clear(); }
+function selectionBarHtml() {
+  return `<div class="todo-selection-action-bar" id="sel-bar">
+    <button type="button" class="todo-selection-cancel-button" id="sel-cancel">取消</button>
+    <div class="todo-selection-count" id="sel-count">已选 ${selState.ids.size} 项</div>
+    <button type="button" class="todo-selection-delete-button" id="sel-del" ${selState.ids.size ? '' : 'disabled'}>删除</button>
+  </div>`;
+}
+function bindSelectionBar(rerender) {
+  const c = document.getElementById('sel-cancel');
+  const d = document.getElementById('sel-del');
+  if (c) c.onclick = () => { clearSelMode(); rerender(); };
+  if (d) d.onclick = () => { deleteTodosByIdsPreserveScroll([...selState.ids], rerender); };
+}
+async function deleteTodosByIdsPreserveScroll(ids, rerender) {
+  if (!ids || !ids.length) return;
+  const msg = ids.length === 1 ? '确定删除这个 ToDo 吗？' : ('确定删除选中的 ' + ids.length + ' 个 ToDo 吗？');
+  if (!window.confirm(msg)) return;
+  const sy = window.scrollY || 0;
+  let n = 0;
+  try {
+    for (const id of ids) { await TodoRepository.deleteTodo(id); n++; }
+  } catch (e) { console.error('[BulkDelete]', e); toast('删除失败：' + ((e && e.message) || e)); }
+  await reloadAll(); // v3.5：从存储刷新 state.todos，避免缩小版列表残留幽灵卡片
+  clearSelMode();
+  if (rerender) rerender();
+  // 删除后页面不跳动：双 rAF 复原滚动位置（缩小版无输入法场景）
+  requestAnimationFrame(() => { try { window.scrollTo(0, sy); } catch (e) {} requestAnimationFrame(() => { try { window.scrollTo(0, sy); } catch (e) {} }); });
+  if (n) toast('已删除 ' + n + ' 个 ToDo');
+}
+function attachLongPressSelect(container, rerender) {
+  if (!container || container.__lpBound) return;
+  container.__lpBound = true;
+  let sx = 0, sy = 0;
+  const cancel = () => { if (selLpTimer) { clearTimeout(selLpTimer); selLpTimer = 0; } };
+  container.addEventListener('pointerdown', (e) => {
+    const card = e.target.closest && e.target.closest('[data-sel-id]');
+    if (!card || selState.mode) return;           // 选择模式下不再触发长按
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    cancel();
+    selLpFired = false;
+    const id = card.dataset.selId;
+    sx = e.clientX || 0; sy = e.clientY || 0;
+    selLpTimer = setTimeout(() => {
+      selLpFired = true;
+      selState.mode = true;
+      selState.ids.add(id);
+      if (navigator.vibrate) { try { navigator.vibrate(15); } catch (err) { /* noop */ } }
+      rerender();
+    }, 500);
+  });
+  container.addEventListener('pointermove', (e) => {
+    if (selLpTimer && (Math.abs((e.clientX || 0) - sx) > 10 || Math.abs((e.clientY || 0) - sy) > 10)) cancel();
+  });
+  container.addEventListener('pointerup', cancel);
+  container.addEventListener('pointercancel', cancel);
+  container.addEventListener('contextmenu', (e) => { e.preventDefault(); }); // 移动端禁系统长按菜单
+  // 捕获阶段拦截点击：选择模式=切换选中；长按刚触发=吞掉本次点击；否则放行原有打开逻辑
+  container.addEventListener('click', (e) => {
+    const card = e.target.closest && e.target.closest('[data-sel-id]');
+    if (!card) return;
+    if (selLpFired) { e.preventDefault(); e.stopPropagation(); selLpFired = false; return; }
+    if (!selState.mode) return;
+    e.preventDefault(); e.stopPropagation();
+    const id = card.dataset.selId;
+    if (selState.ids.has(id)) selState.ids.delete(id); else selState.ids.add(id);
+    if (selState.ids.size === 0) { clearSelMode(); }
+    rerender();
+  }, true);
 }
 
 /* ---------- v3.2 二级功能独立页面：#/panel/tpl | share | bulk ---------- */
