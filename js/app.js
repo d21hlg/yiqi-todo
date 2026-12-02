@@ -203,7 +203,27 @@ async function render() {
     else if (route === 'cate') renderCate();
     else if (route === 'groups') renderGroups();
     else if (route === 'mine') renderMine();
-    else if (route === 'edit') await renderEdit(parts[1], params);
+    else if (route === 'edit') {
+      // v3.7：整篇编辑独立页取消——已有 ToDo 重定向回所属页面（新建仍走 renderEdit）
+      const rid = parts[1];
+      const rt = rid && rid !== 'new' ? state.todos.find((x) => x.id === rid) : null;
+      if (rt && rt.moduleType === 'categorized') {
+        state.pref.cateMode = 'expanded';
+        state.pref.lastCateTodoId = rt.id;
+        setMeta('viewPref', state.pref);
+        history.replaceState(null, '', '#/cate');
+        renderCate();
+      } else if (rt && rt.moduleType === 'daily') {
+        if (rt.targetDate) state.daily.date = rt.targetDate;
+        state.daily.viewMode = 'tasks';
+        state.pref.dailyMode = 'tasks';
+        setMeta('viewPref', state.pref);
+        history.replaceState(null, '', '#/daily');
+        renderDaily();
+      } else {
+        await renderEdit(parts[1], params);
+      }
+    }
     else if (route === 'panel') renderPanelPage(parts[1]);
     else renderDaily();
   }
@@ -413,16 +433,24 @@ function renderDaily() {
   const mergedAll = mergeDuplicateDailyTodos(allDaily);
   const dayTodo = getDailyTodoByDate(mergedAll, d);
   if (dayTodo && dayTodo._mergedFrom) delete dayTodo._mergedFrom;
-  const compactList = mergedAll.filter(dailyHasContent).map((t) => {
+  // v3.7：每日缩小版 = 所有已创建 ToDo（每日 + 专题），不受当前选中日期限制；
+  // 排序：置顶在前 → 最近更新在前
+  const allWithCate = mergedAll.concat(state.todos.filter((t) => t.moduleType === 'categorized'));
+  const compactList = allWithCate.filter(dailyHasContent).map((t) => {
     const s = getTodoProgress(t);
+    const isCate = t.moduleType === 'categorized';
     return {
       id: t.id,
-      title: (t.title || '').trim() || formatDailyTodoTitle(t.targetDate),
-      date: t.targetDate,
+      moduleType: t.moduleType || 'daily',
+      isPinned: !!t.isPinned,
+      categoryName: t.categoryName || '',
+      title: (t.title || '').trim() || (isCate ? getTodoTitlePreview(t, 24) : formatDailyTodoTitle(t.targetDate)),
+      date: isCate ? fmtMinute(t.createTime || t.updateTime || Date.now()).slice(0, 10) : t.targetDate,
+      upd: t.updateTime || t.createTime || 0,
       done: s.completedTasks, total: s.totalTasks, percent: s.progressPercent,
       doneAll: isTodoCompleted(t)
     };
-  }).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  }).sort((a, b) => ((b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0)) || (b.upd - a.upd));
   if (state.daily.viewMode !== 'compact') clearSelMode(); // v3.5：切换出缩小版时清空选择状态
   const stat = dayTodo ? getTodoProgress(dayTodo) : null;
   const week = weekUnfinishedDates(state.todos, todayStr());
@@ -454,14 +482,14 @@ function renderDaily() {
     view.innerHTML = head + weekRow + `
       <div id="d-compact">
         ${compactList.length ? compactList.map((c) => `
-        <div class="card daily-compact-card ${selState.mode ? 'is-selection-mode' : ''} ${selState.ids.has(c.id) ? 'is-selected' : ''}" data-date="${esc(c.date)}" data-sel-id="${esc(c.id)}">
+        <div class="card daily-compact-card ${selState.mode ? 'is-selection-mode' : ''} ${selState.ids.has(c.id) ? 'is-selected' : ''}" data-date="${esc(c.date)}" data-mod="${esc(c.moduleType)}" data-sel-id="${esc(c.id)}">
           ${selState.mode ? `<div class="todo-mini-select-indicator ${selState.ids.has(c.id) ? 'is-selected' : ''}">${selState.ids.has(c.id) ? '✓' : ''}</div>` : ''}
           <div class="dcc-row">
-            <span class="dcc-title">${c.doneAll ? '<span class="todo-completed-label">【已完成】</span>' : ''}${esc(c.title)}</span>
-            <span class="dcc-stat">完成 ${c.done} / ${c.total} · ${c.percent}%</span>
+            <span class="dcc-title">${c.isPinned ? '<span class="badge share">置顶</span>' : ''}${c.moduleType === 'categorized' ? `<span class="badge">专题${c.categoryName && c.categoryName !== '未分类' ? '·' + esc(c.categoryName) : ''}</span>` : ''}${c.doneAll ? '<span class="todo-completed-label">【已完成】</span>' : ''}${esc(c.title)}</span>
+            <span class="dcc-stat">${c.moduleType === 'categorized' ? esc(c.date) + ' · ' : ''}完成 ${c.done} / ${c.total} · ${c.percent}%</span>
           </div>
           <div class="progress-track"><div class="progress-fill" style="width:${c.percent}%"></div></div>
-        </div>`).join('') : '<div class="empty">还没有带任务的每日 Todo，切回展开视图添加第一条任务</div>'}
+        </div>`).join('') : '<div class="empty">还没有带任务的 ToDo，切回展开视图添加第一条任务</div>'}
       </div>
       ${selState.mode ? selectionBarHtml() : ''}`;
     bindDailyHead(d);
@@ -472,6 +500,14 @@ function renderDaily() {
     dcomp.addEventListener('click', (e) => {
       const card = e.target.closest('.daily-compact-card');
       if (!card) return;
+      if (card.dataset.mod === 'categorized') {
+        // v3.7：点专题卡片 → 跳到专题页放大版直接编辑
+        state.pref.cateMode = 'expanded';
+        state.pref.lastCateTodoId = card.dataset.selId;
+        setMeta('viewPref', state.pref);
+        location.hash = '#/cate';
+        return;
+      }
       state.daily.date = card.dataset.date;
       state.daily.viewMode = 'tasks';
       state.pref.dailyMode = 'tasks';
@@ -580,6 +616,11 @@ async function flushCateSave() {
   const doc = cateSave.doc;
   const payload = cateSave.editor.getPayload();
   doc.tasks = normalizeTasks(payload.tasks);
+  // v3.7：标题在放大版内直接编辑，随 titleStyle 一起保存；清空标题回落派生标题
+  const titleText = (payload.title || '').trim();
+  doc.titleCustom = !!titleText;
+  doc.title = titleText || ((doc.tasks.find((t) => (t.text || '').trim()) || {}).text || '').trim() || '未命名 Todo';
+  doc.titleStyle = payload.titleStyle || null;
   doc.isDone = isTodoCompleted(doc.tasks);
   doc.updateTime = Date.now();
   doc.lastEditedBy = state.user.ownerId;
@@ -725,12 +766,8 @@ function renderCate() {
       return;
     }
     const stat = getTodoProgress(doc);
+    // v3.7：「整篇编辑」独立入口删除——标题/格式/设置直接在放大版内使用
     body.innerHTML = `
-      <div class="card row" style="flex-wrap:wrap">
-        <b>${doc.isPinned ? '<span class="badge share">置顶</span>' : ''}${esc(getTodoTitlePreview(doc, 30))}</b>
-        <div class="spacer"></div>
-        <a class="btn sm" href="#/edit/${doc.id}">整篇编辑 ›</a>
-      </div>
       <div class="todo-page ${paperClassOf(doc.templateId)}" id="c-page">
         <div class="card progress-card mini-progress">
           <div class="row"><span class="pct" id="c-pct">${stat.progressPercent}%</span><div class="spacer"></div>
@@ -759,10 +796,10 @@ function renderCate() {
     };
     const editor = createPaperEditor({
       mount: document.getElementById('cate-mount'),
-      hideTitle: true,
+      hideTitle: false,
       editable: true,
       paperClass: '',
-      initial: { title: '', titleStyle: null, tasks: doc.tasks || [] },
+      initial: { title: doc.title || '', titleStyle: doc.titleStyle || null, tasks: doc.tasks || [] },
       onChange: (payload) => { updateProgressDom('c', payload.tasks); scheduleCateSave(); }
     });
     bindBottomActions('c-bottom', 'c-bslot',
