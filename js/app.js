@@ -184,6 +184,7 @@ async function render() {
   flushEditSave();
   flushDailySave();
   flushCateSave();
+  if (parts[0] !== 'edit') document.body.classList.remove('edit-settings-open'); // v3.1 离开编辑页收起设置抽屉
   const editingDraft = parts[0] === 'edit' && state.daily.draftId && parts[1] === state.daily.draftId;
   if (!editingDraft) cleanupDailyDraft();
   if (state.edit && state.edit.editor) { state.edit.editor.destroy(); state.edit.editor = null; }
@@ -624,7 +625,7 @@ function renderCate() {
   const mode = state.pref.cateMode === 'expanded' ? 'expanded' : 'compact';
 
   view.innerHTML = `
-    <div class="card">
+    <div class="card cate-toolbar">
       <div class="row" style="flex-wrap:wrap">
         <span class="lbl">月份</span>
         <input type="month" id="f-month" value="${esc(f.selectedMonth)}" />
@@ -871,7 +872,16 @@ function attachLongPressSelect(container, rerender) {
   });
   container.addEventListener('pointerup', cancel);
   container.addEventListener('pointercancel', cancel);
-  container.addEventListener('contextmenu', (e) => { e.preventDefault(); }); // 移动端禁系统长按菜单
+  container.addEventListener('contextmenu', (e) => {
+    e.preventDefault(); // 移动端禁系统长按菜单
+    // v3.6：PC 端右键卡片 = 直接进入选择模式并选中该卡片
+    const card = e.target.closest && e.target.closest('[data-sel-id]');
+    if (!card) return;
+    cancel();
+    if (!selState.mode) { selState.mode = true; selLpFired = true; }
+    selState.ids.add(card.dataset.selId);
+    rerender();
+  });
   // 捕获阶段拦截点击：选择模式=切换选中；长按刚触发=吞掉本次点击；否则放行原有打开逻辑
   container.addEventListener('click', (e) => {
     const card = e.target.closest && e.target.closest('[data-sel-id]');
@@ -1100,16 +1110,16 @@ async function renderEdit(idOrNew, params) {
     <div class="edit-layout">
       <div class="edit-main"><div id="pe-mount"></div>
         <div class="card todo-bottom-actions" id="e-bottom">
-          ${!isNew ? `<button class="btn" data-pinbtn>${doc.isPinned ? '取消置顶' : '整篇置顶'}</button>` : ''}
+          <button class="btn" id="e-settings-btn">设置</button>
           <button class="btn" data-bpan="bulk">批量添加</button>
           <button class="btn" data-bpan="tpl">模板</button>
           <button class="btn" data-bpan="share">共享</button>
         </div>
         <div class="tool-pan pan-slot" id="e-bslot" hidden></div>
       </div>
-      <aside class="edit-side" id="e-side">
-        <div class="card">
-          <div class="row" style="margin-bottom:8px"><b>设置</b></div>
+      <aside class="edit-side edit-settings" id="e-side">
+        <div class="card settings-card">
+          <div class="row" style="margin-bottom:6px"><b>设置</b><div class="spacer"></div><button class="btn ghost sm" id="e-settings-close">收起 ▾</button></div>
           <div class="form-row">
             <span class="lbl">模块</span>
             <div class="seg-select" id="e-module">
@@ -1160,6 +1170,22 @@ async function renderEdit(idOrNew, params) {
     makePanelOpener(() => state.edit.editor, () => cur, () => { state.edit.dirty = true; scheduleAutoSave(); }),
     { getDoc: () => cur, afterChange: async () => { state.edit.dirty = true; await saveNow('silent'); } });
 
+  // v3.6：设置模块固定底部；「设置」按钮开合紧凑抽屉（移动端），按钮不吃焦点（键盘不下滑）
+  const setBtn = document.getElementById('e-settings-btn');
+  const toggleSettings = (open) => {
+    if (open === undefined) open = !document.body.classList.contains('edit-settings-open');
+    document.body.classList.toggle('edit-settings-open', open);
+    if (setBtn) setBtn.classList.toggle('on', open);
+  };
+  if (setBtn) {
+    setBtn.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); });
+    setBtn.addEventListener('touchstart', (e) => { e.preventDefault(); e.stopPropagation(); }, { passive: false });
+    setBtn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); toggleSettings(); });
+  }
+  const setClose = document.getElementById('e-settings-close');
+  if (setClose) setClose.onclick = () => toggleSettings(false);
+  state.edit.closeSettings = () => document.body.classList.remove('edit-settings-open');
+
   // 桌面端把「编辑工具」模块移到右侧栏（移动端保持在纸张下方）
   const toolsEl = document.getElementById('pe-tools');
   const sideEl = document.getElementById('e-side');
@@ -1180,6 +1206,7 @@ async function renderEdit(idOrNew, params) {
     pinBtn.textContent = doc.isPinned ? '取消置顶' : '置顶（专题缩小版顶部）';
     toast(doc.isPinned ? '已置顶' : '已取消置顶');
   };
+  state.edit.syncPinLabel = () => { /* 置顶入口移至设置抽屉（e-pin），底部栏不再放整篇置顶 */ };
 
   function collectSettings() {
     const moduleType = document.querySelector('#e-module .seg.active').dataset.m;

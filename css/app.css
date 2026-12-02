@@ -535,3 +535,53 @@ button, select, input { max-width: 100%; }
 .todo-selection-cancel-button { color: var(--text-2); background: rgba(0,0,0,.04); border: 1px solid rgba(0,0,0,.08); }
 .todo-selection-delete-button { color: #fff; background: var(--danger, #e07a6b); border: 1px solid var(--danger, #e07a6b); }
 .todo-selection-delete-button:disabled { opacity: .45; }
+
+/* ================= v3.1 编辑页固定底部设置模块 + 紧凑设置抽屉 ================= */
+.settings-card { padding: 10px 12px; }
+.settings-card .form-row { margin-bottom: 6px; gap: 6px; }
+.settings-card .lbl { font-size: 11px; }
+.settings-card .t-mut { font-size: 11px; line-height: 1.4; }
+.settings-card .btn { height: 30px; padding: 3px 10px; font-size: 12px; }
+.settings-card input, .settings-card select { height: 30px; font-size: 12px; padding: 2px 6px; }
+.settings-card .seg-select .seg { font-size: 12px; padding: 4px 8px; }
+#e-settings-btn.on { background: var(--primary, #8ed69c); color: #fff; border-color: var(--primary, #8ed69c); }
+
+@media (max-width: 859px) {
+  /* 设置模块：固定在底部操作栏之上，不随内容滚动，压缩面积 */
+  .edit-settings { display: none; }
+  body.edit-settings-open .edit-settings {
+    display: block;
+    position: fixed;
+    left: 8px; right: 8px;
+    bottom: calc(46px + 56px + env(safe-area-inset-bottom)); /* tabbar + 底部一级操作栏之上 */
+    z-index: 30;
+    max-height: 42dvh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    width: auto;
+  }
+  body.edit-settings-open .edit-settings .card {
+    box-shadow: 0 -4px 18px rgba(0, 0, 0, .14);
+    border: 1px solid rgba(0, 0, 0, .06);
+  }
+  #e-settings-close { display: inline-block; }
+}
+@media (min-width: 860px) {
+  /* 桌面端：设置侧栏常驻，隐藏「设置」开合按钮与「收起」 */
+  #e-settings-btn, #e-settings-close { display: none; }
+  .edit-settings { display: block; position: static; max-height: none; overflow: visible; }
+}
+
+/* ================= v3.1 专题页顶部功能区压缩 ================= */
+.cate-toolbar { padding: 8px 10px; margin-bottom: 8px; }
+.cate-toolbar .row { gap: 6px; }
+.cate-toolbar .lbl { font-size: 11px; flex-shrink: 0; }
+.cate-toolbar input, .cate-toolbar select { height: 26px; font-size: 12px; padding: 1px 6px; margin: 0; }
+.cate-toolbar .cat-input { height: 26px; font-size: 12px; padding: 1px 8px; }
+.cate-toolbar .btn { height: 26px; padding: 2px 9px; font-size: 12px; line-height: 1.2; white-space: nowrap; }
+.cate-toolbar .row + .row { margin-top: 6px !important; }
+@media (max-width: 480px) {
+  .cate-toolbar { padding: 6px 8px; }
+  .cate-toolbar input, .cate-toolbar select, .cate-toolbar .cat-input { height: 24px; font-size: 11px; }
+  .cate-toolbar .btn { height: 24px; font-size: 11px; padding: 2px 7px; }
+}

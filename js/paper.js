@@ -867,9 +867,7 @@ export function createPaperEditor(opts) {
       deleteSingleTaskPreserveKeyboardAndScroll(row);
       return true;
     }
-    const isH1 = row.textType === 'heading1';
     const isH2 = row.textType === 'heading2';
-    const hasCk = row.hasCheckbox !== false;
     const finish = () => {
       syncTarget();
       emit();
@@ -879,51 +877,21 @@ export function createPaperEditor(opts) {
       if (el2 && ae && (ae === el2 || (el2.contains && el2.contains(ae)))) return;
       restoreCaret(row.key, 0);
     };
-    if (isH2 && hasCk) {
-      row.hasCheckbox = false; row.completed = false; // textType 保持 heading2
-      const prH2 = refreshParentHeading1(rowIdx(row.key));
+    // v3.6 规则：勾选框的添加/删除只能通过编辑工具栏 ☐一级/○二级 按钮，文字区删除动作一律不动勾选框。
+    // 二级（heading2 或 level2 圆圈行）：行首删除 = 切换为一级；勾选框保留、文本保留、completed 保留。
+    if (isH2 || row.level === 2) {
+      if (isH2) { row.textType = 'heading1'; row.countInProgress = true; }
+      row.level = 1; row.parentId = '';
+      // 原属父级一级少了一个子二级 → 联动刷新父级完成状态
+      const pr = refreshParentHeading1(rowIdx(row.key));
       rerenderRowChrome(row.key);
-      if (prH2) rerenderRowChrome(prH2.key);
-      finish(); toast('已删除圆圈（仍是二级标题）'); return true;
-    }
-    // v3.2：heading2 无框再删 = 切换为 heading1（文本保留、不强制加框、计入统计、键盘不收）
-    if (isH2 && !hasCk) { row.textType = 'heading1'; row.level = 1; row.parentId = ''; row.hasCheckbox = false; row.completed = false; row.countInProgress = true; rerenderRowChrome(row.key); finish(); toast('已切换为一级标题'); return true; }
-    if (isH1 && hasCk) { row.hasCheckbox = false; row.completed = false; rerenderRowChrome(row.key); finish(); toast('已删除勾选框（仍是一级标题）'); return true; }
-    // v3.2：heading1 无框再删 = 删除整条 task（焦点移交上一条/下一条，键盘不收，页面不跳）
-    if (isH1 && !hasCk) {
-      console.log('[TaskDeleteBackward] heading1 without checkbox → delete whole row:', row.key);
-      deleteSingleTaskPreserveKeyboardAndScroll(row);
+      if (pr) rerenderRowChrome(pr.key);
+      finish(); toast('已切换为一级（勾选框保留）');
       return true;
     }
-    if (!isH1 && !isH2) {
-      if (hasCk) {
-        if (row.level === 2) {
-          // v3.1：二级任务删勾选控件 → 仍是二级（保留 level/parentId），父级自动回退未完成
-          row.hasCheckbox = false; row.completed = false;
-          const prL2b = refreshParentHeading1(rowIdx(row.key));
-          rerenderRowChrome(row.key);
-          if (prL2b) rerenderRowChrome(prL2b.key);
-          finish(); toast('已删除圆圈（仍是二级任务）');
-        }
-        else { row.hasCheckbox = false; row.completed = false; row.countInProgress = false; rerenderRowChrome(row.key); finish(); toast('已删除勾选框（文字保留）'); }
-        return true;
-      }
-      // v3.2：二级任务（无勾选框）再删 = 切换为一级（文本保留、焦点保留、键盘不收）
-      if (row.level === 2) {
-        row.level = 1; row.parentId = '';
-        rerenderRowChrome(row.key); finish(); toast('已切换为一级任务');
-        return true;
-      }
-      const hasText = row.segs.some((sg) => (sg.t || '').trim()) || String(row.plain || '').trim();
-      if (hasText) {
-        console.log('[TaskDeleteBackward] normal task has text, do not delete task:', row.key);
-        return true; // 拦截：有文字的普通无框行不允许 Backspace 删整条/误合并
-      }
-      deleteSingleTaskPreserveKeyboardAndScroll(row);
-      toast('已删除空文本行');
-      return true;
-    }
-    return false;
+    // 一级（heading1 / 普通带框 / 普通无框有文字）：不删勾选框、不改层级、不删 task → 全部拦截
+    console.log('[TaskDeleteBackward] level-1 row: backspace blocked (checkbox only via toolbar buttons):', row.key, row.textType, row.level, row.hasCheckbox);
+    return true;
   }
 
   function handleDeleteBackward(el, source) {
