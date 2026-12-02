@@ -129,7 +129,7 @@ export function newTodoDoc(partial, user) {
     categoryName: moduleType === 'daily' ? '日常每天 Todo' : '未分类',
     targetDate: moduleType === 'daily' ? (partial.targetDate || todayStr()) : '',
     tasks: [],
-    templateId: 'plain-paper',
+    templateId: 'none', // v3.6 新建默认不套用模板
     colorKey: 'mint',
     isShared: false,
     groupId: '',

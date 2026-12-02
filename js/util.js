@@ -29,6 +29,7 @@ export const UNDERLINES = ['', 'single', 'double', 'wavy'];
 export const PAPER_STYLES = ['plain', 'lines', 'grid', 'dots'];
 
 export const TODO_TEMPLATES = [
+  { id: 'none', name: '不使用模板', group: 'none', paper: 'plain', cls: '' },
   { id: 'travel-postcard', name: '旅行明信片', group: 'travel', paper: 'plain', cls: 'tpl-travel-postcard' },
   { id: 'travel-seaside', name: '海边假日', group: 'travel', paper: 'plain', cls: 'tpl-travel-seaside' },
   { id: 'travel-ticket', name: '城市旅行票据', group: 'travel', paper: 'plain', cls: 'tpl-travel-ticket' },

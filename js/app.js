@@ -249,7 +249,8 @@ function todoCardHtml(todo) {
   if (todo.isShared) badges.push('<span class="badge share">共享</span>');
   if (todo.isDone) badges.push('<span class="badge done">已完成</span>');
   const cat = todo.moduleType === 'categorized' && todo.categoryId ? `<span>${esc(todo.categoryName || '')}</span>` : '';
-  return `<div class="card todo-card" data-id="${todo.id}">
+  return `<div class="card todo-card ${selState.mode ? 'is-selection-mode' : ''} ${selState.ids.has(todo.id) ? 'is-selected' : ''}" data-id="${todo.id}" data-sel-id="${todo.id}">
+    ${selState.mode ? `<div class="todo-mini-select-indicator ${selState.ids.has(todo.id) ? 'is-selected' : ''}">${selState.ids.has(todo.id) ? '✓' : ''}</div>` : ''}
     <div class="title">${isTodoCompleted(todo) ? '<span class="todo-completed-label">【已完成】</span>' : ''}${esc(getTodoTitlePreview(todo, 24))}</div>
     <div class="meta">
       ${badges.join('')}
@@ -317,14 +318,13 @@ async function createDailyDoc() {
   state.daily.creating = true;
   try {
     const date = state.daily.date;
-    const tpl = getDefaultTemplateByCategory(1);
     const doc = newTodoDoc({
       moduleType: 'daily',
       targetDate: date,
       title: formatDailyTodoTitle(date),
       titleCustom: true,
-      templateId: tpl,
-      paperStyle: (templateMeta(tpl) || {}).paper || 'plain',
+      templateId: 'none', // v3.6：新建不强制套用默认模板
+      paperStyle: 'plain',
       tasks: [{ id: uid('t'), text: '', completed: false, hasCheckbox: true }]
     }, state.user);
     await TodoRepository.createTodo(doc);
@@ -617,6 +617,7 @@ function bindDailyHead(d) {
 
 function renderCate() {
   console.log('[PageMounted] CatePage');
+  clearSelMode(); // v3.6：进入专题页先退出选择模式（与今日页共用 selState）
   document.body.classList.remove('editing');
   destroyDailyEditor();
   destroyCateEditor();
@@ -646,6 +647,7 @@ function renderCate() {
         <div class="spacer"></div>
         <button class="btn" id="f-mode">${mode === 'compact' ? '切换为放大版' : '切换为缩小版'}</button>
         <button class="btn" id="f-new">＋ 新建</button>
+        <button class="btn" id="f-more">更多设置</button>
       </div>
     </div>
     <div id="c-body"></div>`;
@@ -666,15 +668,40 @@ function renderCate() {
     );
   }
 
+  let moreOpen = false;
+  function cateMoreDrawer(inner) {
+    return `<div class="cate-more-drawer" id="c-more" ${moreOpen ? '' : 'hidden'}>
+      <div class="row drawer-head"><b>更多设置</b><div class="spacer"></div><button type="button" class="btn ghost sm" id="c-more-close">关闭</button></div>
+      ${inner}
+    </div>`;
+  }
+  function bindCateMore() {
+    const mc = document.getElementById('c-more-close');
+    if (mc) mc.onclick = () => {
+      moreOpen = false;
+      const d = document.getElementById('c-more'); if (d) d.hidden = true;
+      const mb = document.getElementById('f-more'); if (mb) mb.classList.remove('on');
+    };
+    const mb = document.getElementById('f-more'); if (mb) mb.classList.toggle('on', moreOpen);
+  }
+
   function updateList() {
     const body = document.getElementById('c-body');
     const list = filteredList();
     if (mode === 'compact') {
       const sorted = sortTopicTodos(list);
-      body.innerHTML = sorted.length
+      body.innerHTML = (sorted.length
         ? sorted.map(todoCardHtml).join('')
-        : '<div class="empty">没有符合条件的专题 Todo（专题不记录开始/结束日，只按创建与修改时间管理）</div>';
+        : '<div class="empty">没有符合条件的专题 Todo（专题不记录开始/结束日，只按创建与修改时间管理）</div>')
+        + cateMoreDrawer(`<div class="card todo-bottom-actions" id="c-bottom">
+            <button class="btn" data-bpan="bulk">批量添加</button>
+          </div>
+          <div class="tool-pan pan-slot" id="c-bslot" hidden></div>`)
+        + (selState.mode ? selectionBarHtml() : '');
+      if (sorted.length) attachLongPressSelect(body, updateList); // v3.6：专题缩小版长按/右键多选删除
+      bindBottomActions('c-bottom', 'c-bslot', makePanelOpener(() => null, () => null, () => {}), null);
       body.onclick = (e) => {
+        if (e.defaultPrevented || selState.mode) return; // 选择模式/长按刚触发时不打开
         const card = e.target.closest('.todo-card');
         if (!card) return;
         state.pref.lastCateTodoId = card.dataset.id;
@@ -682,6 +709,8 @@ function renderCate() {
         setMeta('viewPref', state.pref);
         renderCate();
       };
+      if (selState.mode) bindSelectionBar(updateList);
+      bindCateMore();
       return;
     }
     /* 放大版：默认打开上一次浏览的专题 Todo */
@@ -700,10 +729,7 @@ function renderCate() {
       <div class="card row" style="flex-wrap:wrap">
         <b>${doc.isPinned ? '<span class="badge share">置顶</span>' : ''}${esc(getTodoTitlePreview(doc, 30))}</b>
         <div class="spacer"></div>
-        <select id="c-pick" class="cat-input" style="max-width:40%">
-          ${sortTopicTodos(list).map((t) => `<option value="${t.id}" ${t.id === doc.id ? 'selected' : ''}>${esc(getTodoTitlePreview(t, 18))}</option>`).join('')}
-        </select>
-        <a class="btn sm" href="#/edit/${doc.id}">更多设置 ›</a>
+        <a class="btn sm" href="#/edit/${doc.id}">整篇编辑 ›</a>
       </div>
       <div class="todo-page ${paperClassOf(doc.templateId)}" id="c-page">
         <div class="card progress-card mini-progress">
@@ -712,14 +738,20 @@ function renderCate() {
           <div class="progress-track"><div class="progress-fill" id="c-fill" style="width:${stat.progressPercent}%"></div></div>
         </div>
         <div id="cate-mount"></div>
+      </div>
+      ${cateMoreDrawer(`<div class="form-row drawer-pick"><span class="lbl">切换专题</span>
+          <select id="c-pick" class="cat-input">
+            ${sortTopicTodos(list).map((t) => `<option value="${t.id}" ${t.id === doc.id ? 'selected' : ''}>${esc(getTodoTitlePreview(t, 18))}</option>`).join('')}
+          </select>
+        </div>
         <div class="card todo-bottom-actions" id="c-bottom">
           <button class="btn" data-pinbtn>${doc.isPinned ? '取消置顶' : '整篇置顶'}</button>
           <button class="btn" data-bpan="bulk">批量添加</button>
           <button class="btn" data-bpan="tpl">模板</button>
           <button class="btn" data-bpan="share">共享</button>
         </div>
-        <div class="tool-pan pan-slot" id="c-bslot" hidden></div>
-      </div>`;
+        <div class="tool-pan pan-slot" id="c-bslot" hidden></div>`)}
+      ${selState.mode ? selectionBarHtml() : ''}`;
     document.getElementById('c-pick').onchange = (e) => {
       state.pref.lastCateTodoId = e.target.value;
       setMeta('viewPref', state.pref);
@@ -739,6 +771,7 @@ function renderCate() {
     cateSave = { timer: 0, dirty: false, doc, editor };
     state.cate.doc = doc;
     state.cate.editor = editor;
+    bindCateMore();
   }
 
   monthEl.onchange = () => {
@@ -757,11 +790,18 @@ function renderCate() {
   };
   document.getElementById('f-mode').onclick = () => {
     flushCateSave();
+    clearSelMode();
     state.pref.cateMode = mode === 'compact' ? 'expanded' : 'compact';
     setMeta('viewPref', state.pref);
     renderCate();
   };
   document.getElementById('f-new').onclick = () => { location.hash = '#/edit/new?module=categorized'; };
+  const fmore = document.getElementById('f-more');
+  if (fmore) fmore.onclick = () => {
+    moreOpen = !moreOpen;
+    const d = document.getElementById('c-more'); if (d) d.hidden = !moreOpen;
+    fmore.classList.toggle('on', moreOpen);
+  };
   updateList();
 }
 
@@ -1047,7 +1087,7 @@ function renderBulkPanel(slot) {
     for (const date of dates) {
       let todo = state.todos.find((t) => t.moduleType === 'daily' && t.targetDate === date);
       if (!todo) {
-        todo = newTodoDoc({ moduleType: 'daily', targetDate: date, title: formatDailyTodoTitle(date), titleCustom: true, templateId: getDefaultTemplateByCategory(1), tasks: [] }, state.user);
+        todo = newTodoDoc({ moduleType: 'daily', targetDate: date, title: formatDailyTodoTitle(date), titleCustom: true, templateId: 'none', tasks: [] }, state.user);
         await TodoRepository.createTodo(todo);
         state.todos.push(todo);
       }

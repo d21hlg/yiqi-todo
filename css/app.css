@@ -86,14 +86,15 @@ body.no-tab #view { padding-bottom: 130px; }
 }
 .progress-card .pct { font-size: 30px; font-weight: 800; color: var(--primary-deep); }
 .progress-card .row span { color: var(--primary-deep); }
-.progress-track { height: 10px; border-radius: 999px; background: rgba(var(--theme-color-rgb), .14); overflow: hidden; margin-top: 8px; }
-/* v3.4 进度条跟随主题色且为渐变（浅→主题色→深） */
+.progress-track { height: 8px; border-radius: 999px; background: rgba(var(--theme-color-rgb), .12); overflow: hidden; margin-top: 8px; }
+/* v3.6 进度条：主题色渐变（更醒目）+ 轻微光晕 */
 .progress-fill {
   height: 100%; border-radius: 999px; transition: width .3s;
   background: linear-gradient(90deg,
-    rgba(var(--theme-color-rgb), .45) 0%,
-    var(--theme-color) 45%,
+    rgba(var(--theme-color-rgb), .78) 0%,
+    var(--theme-color) 42%,
     var(--primary-deep) 100%);
+  box-shadow: 0 0 8px rgba(var(--theme-color-rgb), .35);
 }
 
 .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
@@ -111,7 +112,7 @@ body.no-tab #view { padding-bottom: 130px; }
 .badge.share { background: var(--primary-soft); color: var(--primary-deep); }
 .badge.done { background: #e6f4ff; color: #4a86c8; }
 .card-progress { height: 6px; border-radius: 999px; background: #eef6ee; overflow: hidden; margin-top: 8px; }
-.card-progress .fill { height: 100%; background: var(--primary); border-radius: 999px; }
+.card-progress .fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, rgba(var(--theme-color-rgb), .78) 0%, var(--theme-color) 42%, var(--primary-deep) 100%); }
 
 /* ---------- 编辑页 ---------- */
 .edit-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
@@ -155,7 +156,7 @@ body.no-tab #view { padding-bottom: 130px; }
   color: #1f1f1f; font-size: 26px; font-weight: 800; line-height: 1.35;
   margin-bottom: 14px; padding: 4px 0 10px;
 }
-.todo-title-input::placeholder { color: rgba(0,0,0,.28); font-weight: 700; }
+.todo-title-input::placeholder { color: var(--task-placeholder-color, rgba(0,0,0,.28)); font-weight: 700; }
 .todo-title-divider { height: 1px; background: rgba(120,120,120,.14); margin-bottom: 16px; }
 
 /* task 行 */
@@ -179,7 +180,7 @@ body.no-tab #view { padding-bottom: 130px; }
   flex: 1; min-width: 0; outline: none; font-size: 15px; line-height: 1.9; word-break: break-all;
   min-height: 28px; cursor: text;
 }
-.task-content:empty::before { content: attr(data-ph); color: #bcd3c0; pointer-events: none; }
+.task-content:empty::before { content: attr(data-ph); color: var(--task-placeholder-color, #bcd3c0); pointer-events: none; }
 .task-content.done { color: #9aa39b; text-decoration: line-through; }
 .task-del { width: 26px; height: 26px; line-height: 24px; text-align: center; color: var(--text-3); cursor: pointer; border-radius: 8px; flex-shrink: 0; }
 .task-tb { width: 26px; height: 26px; line-height: 24px; text-align: center; color: var(--text-3); cursor: pointer; border-radius: 8px; flex-shrink: 0; }
@@ -292,7 +293,7 @@ body.no-tab #view { padding-bottom: 130px; }
 .mini-progress { padding: 6px 10px; margin-bottom: 8px; }
 .mini-progress .row span { font-size: 11px; }
 .mini-progress .pct { font-size: 15px; font-weight: 800; }
-.mini-progress .progress-track { height: 4px; margin-top: 4px; }
+.mini-progress .progress-track { height: 5px; margin-top: 4px; }
 .daily-open-row { text-align: right; margin: 8px 0 4px; }
 .btn.sm { padding: 4px 12px; font-size: 12px; }
 .btn.primary {
@@ -429,7 +430,7 @@ html, body { max-width: 100%; overflow-x: hidden; }
   .todo-bottom-actions .btn { flex: 0 0 auto; padding: 5px 9px; font-size: 12px; min-height: 30px; }
   .mini-progress { padding: 5px 8px; margin-bottom: 6px; }
   .mini-progress .pct { font-size: 13px; }
-  .mini-progress .progress-track { height: 3px; }
+  .mini-progress .progress-track { height: 4px; }
   .task-row { padding-top: 2px; padding-bottom: 2px; }
   .week-chips { padding: 8px 10px; }
 }
@@ -584,4 +585,42 @@ button, select, input { max-width: 100%; }
   .cate-toolbar { padding: 6px 8px; }
   .cate-toolbar input, .cate-toolbar select, .cate-toolbar .cat-input { height: 24px; font-size: 11px; }
   .cate-toolbar .btn { height: 24px; font-size: 11px; padding: 2px 7px; }
+}
+
+
+/* ================= v3.6 主题统一：task 面板底色/占位色 + 缩小版多选 + 更多设置抽屉 ================= */
+:root {
+  --task-surface-bg: rgba(var(--theme-color-rgb), 0.045);
+  --task-surface-bg-hover: rgba(var(--theme-color-rgb), 0.075);
+  --task-placeholder-color: rgba(var(--theme-color-rgb), 0.55);
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+  :root { --task-placeholder-color: color-mix(in srgb, var(--theme-color) 38%, #777777); }
+}
+/* 未套模板（含「不使用模板」）的纸张与任务区默认底色：主题色同调、比页面背景更浅 */
+.paper:not([class*="tpl-"]), .todo-page:not([class*="tpl-"]):not([class*="ps-"]) {
+  background: linear-gradient(var(--task-surface-bg), var(--task-surface-bg)), #fff;
+}
+.task-row:hover { background: var(--task-surface-bg-hover); }
+.task-content, .todo-title-input { background: transparent; }
+
+/* 专题缩小版卡片：长按/右键多选（复用每日页 indicator 样式） */
+.todo-card { position: relative; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.todo-card.is-selected { outline: 2px solid var(--theme-color); background: rgba(var(--theme-color-rgb), .08); }
+
+/* 更多设置抽屉（专题页放大版设置集中收纳） */
+.cate-more-drawer {
+  position: fixed; left: 0; right: 0;
+  bottom: calc(46px + env(safe-area-inset-bottom));
+  z-index: 30; max-height: 60dvh; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  background: #fff; border-radius: 16px 16px 0 0;
+  box-shadow: 0 -8px 28px rgba(0, 0, 0, .16);
+  padding: 10px 12px calc(12px + env(safe-area-inset-bottom));
+}
+.cate-more-drawer .drawer-head { margin-bottom: 8px; }
+.cate-more-drawer .drawer-pick { margin-bottom: 8px; gap: 8px; align-items: center; }
+.cate-more-drawer .todo-bottom-actions { position: static; display: flex; box-shadow: none; border-top: none; padding: 8px 4px; }
+#f-more.on { background: var(--theme-color); color: var(--theme-on-color, #fff); border-color: var(--theme-color); }
+@media (min-width: 860px) {
+  .cate-more-drawer { left: 50%; right: auto; transform: translateX(-50%); width: min(560px, 92vw); border-radius: 16px; bottom: 24px; }
 }

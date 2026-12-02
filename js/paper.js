@@ -378,6 +378,8 @@ export function createPaperEditor(opts) {
     const editingInside = ae0 && ae0.closest && ae0.closest('#pe-rows');
     if (!editingInside) focusKeyboardKeeper(); // 兜底 keyboard-keeper：焦点不在编辑区时防浏览器收回 body
     deleteRowPreserveFocus(row.key);           // 焦点先行转移 → 删数据 → 删 DOM（外科式，绝不整列表重建）
+    // v3.6：删行后立即同步复原滚动容器位置，消除 DOM 移除造成的单帧位移（键盘开启时不动 window）
+    if (sc) { try { sc.scrollTop = sy; } catch (e) { /* noop */ } }
     const restoreAndFocus = () => {
       const vvNow = (window.visualViewport && window.visualViewport.height) || window.innerHeight;
       const keyboardChanged = Math.abs(vvNow - vvh) > 20;
