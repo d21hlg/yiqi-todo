@@ -433,10 +433,8 @@ function renderDaily() {
   const mergedAll = mergeDuplicateDailyTodos(allDaily);
   const dayTodo = getDailyTodoByDate(mergedAll, d);
   if (dayTodo && dayTodo._mergedFrom) delete dayTodo._mergedFrom;
-  // v3.7：每日缩小版 = 所有已创建 ToDo（每日 + 专题），不受当前选中日期限制；
-  // 排序：置顶在前 → 最近更新在前
-  const allWithCate = mergedAll.concat(state.todos.filter((t) => t.moduleType === 'categorized'));
-  const compactList = allWithCate.map((t) => { // v3.9 show ALL created todos
+  // v3.10：每日缩小版 = 全部「每日 ToDo」（不按日期过滤、不含专题；专题 ToDo 只在专题页显示；置顶仅影响每日内部排序）
+  const compactList = mergedAll.map((t) => {
     const s = getTodoProgress(t);
     const isCate = t.moduleType === 'categorized';
     return {
