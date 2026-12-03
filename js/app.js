@@ -436,7 +436,7 @@ function renderDaily() {
   // v3.7：每日缩小版 = 所有已创建 ToDo（每日 + 专题），不受当前选中日期限制；
   // 排序：置顶在前 → 最近更新在前
   const allWithCate = mergedAll.concat(state.todos.filter((t) => t.moduleType === 'categorized'));
-  const compactList = allWithCate.filter(dailyHasContent).map((t) => {
+  const compactList = allWithCate.map((t) => { // v3.9 show ALL created todos
     const s = getTodoProgress(t);
     const isCate = t.moduleType === 'categorized';
     return {
@@ -654,6 +654,35 @@ function bindDailyHead(d) {
     setMeta('viewPref', state.pref);
     renderDaily();
   };
+  // v3.9: d-add has real handler in ALL view modes / network states / dates
+  const dAdd = document.getElementById('d-add');
+  if (dAdd) {
+    dAdd.onclick = async () => {
+      console.log('[AddTask] d-add clicked, viewMode:', state.daily.viewMode, 'date:', d);
+      try {
+        if (state.daily.viewMode === 'compact') {
+          flushDailySave();
+          state.daily.viewMode = 'tasks';
+          state.pref.dailyMode = 'tasks';
+          setMeta('viewPref', state.pref);
+          const exists = getDailyTodoByDate(state.todos.filter((x) => x && x.moduleType !== 'categorized'), state.daily.date || d);
+          if (!exists) await createDailyDoc();
+          renderDaily();
+        } else if (state.daily.editor && state.daily.editor.addRow) {
+          state.daily.editor.addRow();
+          return;
+        } else {
+          await createDailyDoc();
+          renderDaily();
+        }
+        const el = document.querySelector('#daily-mount .task-content');
+        if (el) el.focus();
+      } catch (err) {
+        console.error('[AddTask] create failed', err);
+        toast('新建失败：' + ((err && err.message) || err) + '，请重试');
+      }
+    };
+  }
 }
 
 function renderCate() {
