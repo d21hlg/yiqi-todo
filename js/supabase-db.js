@@ -282,9 +282,18 @@ export const CloudGroupRepository = {
   },
   async findByCode(code) {
     const c = await client();
-    const { data } = await c.from('groups').select('*')
-      .eq('invite_code', String(code || '').trim().toUpperCase()).maybeSingle();
-    return data ? gRowToDoc(data) : null;
+    const codeU = String(code || '').trim().toUpperCase();
+    // v3.12：RLS 下 members/owner 才能 select groups，凭邀请码找群必须走 SECURITY DEFINER RPC
+    let row = null;
+    try {
+      const { data: rd, error: re } = await c.rpc('find_group_by_code', { p_code: codeU });
+      if (!re) row = Array.isArray(rd) ? (rd[0] || null) : (rd || null);
+    } catch (e) { console.warn('[CloudGroup] rpc find_group_by_code failed, fallback to table select', e); }
+    if (!row) {
+      const { data } = await c.from('groups').select('*').eq('invite_code', codeU).maybeSingle();
+      row = data || null;
+    }
+    return row ? gRowToDoc(row) : null;
   },
   async joinByCode(code) {
     const uid = needUid();
