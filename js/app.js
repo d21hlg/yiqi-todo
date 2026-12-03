@@ -776,9 +776,9 @@ function renderCate() {
         </div>
         <div id="cate-mount"></div>
       </div>
-      ${cateMoreDrawer(`<div class="form-row drawer-pick"><span class="lbl">切换专题</span>
+      ${cateMoreDrawer(`<div class="form-row drawer-pick"><span class="lbl">ToDo 类别</span>
           <select id="c-pick" class="cat-input">
-            ${sortTopicTodos(list).map((t) => `<option value="${t.id}" ${t.id === doc.id ? 'selected' : ''}>${esc(getTodoTitlePreview(t, 18))}</option>`).join('')}
+            ${categoryOptions(state.user.customCategories).filter((o) => Number(o.id) !== 1).map((o) => `<option value="${o.id}" ${Number(doc.categoryId) === Number(o.id) ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}
           </select>
         </div>
         <div class="card todo-bottom-actions" id="c-bottom">
@@ -790,8 +790,16 @@ function renderCate() {
         <div class="tool-pan pan-slot" id="c-bslot" hidden></div>`)}
       ${selState.mode ? selectionBarHtml() : ''}`;
     document.getElementById('c-pick').onchange = (e) => {
-      state.pref.lastCateTodoId = e.target.value;
-      setMeta('viewPref', state.pref);
+      // v3.8：「切换专题」= 修改当前这篇 ToDo 的类别字段（不只是切换展示）
+      const opt = e.target.options[e.target.selectedIndex];
+      doc.categoryId = Number(e.target.value);
+      doc.categoryName = opt ? opt.textContent : '';
+      doc.updateTime = Date.now();
+      doc.lastEditedBy = state.user.ownerId;
+      doc.lastEditedByName = state.user.nickName;
+      TodoRepository.updateTodo(doc);
+      if (cateSave && cateSave.doc === doc) cateSave.dirty = true;
+      toast('已移入类别「' + doc.categoryName + '」');
       renderCate();
     };
     const editor = createPaperEditor({

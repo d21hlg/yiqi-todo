@@ -624,3 +624,20 @@ button, select, input { max-width: 100%; }
 @media (min-width: 860px) {
   .cate-more-drawer { left: 50%; right: auto; transform: translateX(-50%); width: min(560px, 92vw); border-radius: 16px; bottom: 24px; }
 }
+
+
+/* ============ v3.8 模板背景覆盖放大版整块：外层容器带模板类时，内层纸张/输入区完全透明融合 ============ */
+.todo-page[class*="tpl-"] .paper,
+.todo-page[class*="ps-"] .paper {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+.todo-page[class*="tpl-"] .paper-add,
+.todo-page[class*="ps-"] .paper-add { background: rgba(255, 255, 255, .35); }
+.todo-page[class*="tpl-"] .todo-title-input,
+.todo-page[class*="ps-"] .todo-title-input { background: transparent; }
+.todo-page[class*="tpl-"] .task-content,
+.todo-page[class*="ps-"] .task-content { background: transparent; }
+.todo-page[class*="tpl-"] .task-content:empty::before,
+.todo-page[class*="ps-"] .task-content:empty::before { color: rgba(0, 0, 0, .42); }

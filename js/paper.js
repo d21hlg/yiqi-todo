@@ -123,7 +123,20 @@ export function createPaperEditor(opts) {
       </div>`;
   }
 
+  /* v3.8：所有会导致行结构变化的入口（Enter 建二级 / ○ 新建二级 / 降级为二级 / 勾选联动）
+     渲染前统一刷新父级一级任务完成态：下属二级只要有未完成 → 一级自动未完成（删除线消失） */
+  function refreshAllParentsData() {
+    for (let i = 0; i < rows.length; i++) {
+      if (!isCountedRow(rows[i])) continue;
+      const kids = childHeading2Rows(i);
+      if (!kids.length) continue;
+      const all = kids.every((k) => !!k.completed);
+      if (rows[i].completed !== all) rows[i].completed = all;
+    }
+  }
+
   function renderRows() {
+    refreshAllParentsData();
     rowsEl.innerHTML = rows.map(rowHtml).join('');
     placeToolsAfterActive(); // v2.4.3：innerHTML 重建后把编辑栏挂回当前 task 下方
   }
