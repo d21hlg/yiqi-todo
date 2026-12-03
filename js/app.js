@@ -448,7 +448,8 @@ function renderDaily() {
       done: s.completedTasks, total: s.totalTasks, percent: s.progressPercent,
       doneAll: isTodoCompleted(t)
     };
-  }).sort((a, b) => ((b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0)) || (b.upd - a.upd));
+  }).sort((a, b) => ((b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0))
+    || (a.date === b.date ? (b.upd - a.upd) : ((a.date || '') < (b.date || '') ? 1 : -1))); // v3.11: 每日缩小版按当篇日期从晚到早
   if (state.daily.viewMode !== 'compact') clearSelMode(); // v3.5：切换出缩小版时清空选择状态
   const stat = dayTodo ? getTodoProgress(dayTodo) : null;
   const week = weekUnfinishedDates(state.todos, todayStr());
