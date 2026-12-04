@@ -5,9 +5,9 @@
  *   - 否则 → 本机 IndexedDB（离线可用，也是未启用云同步时的默认存储）。
  * 小程序端仍走微信云开发，互不影响。
  */
-import { uuid, todayStr } from './util.js?v3127';
-import { USE_SUPABASE } from './config.js?v3127';
-import { supaState, getCloudUser, saveCloudUser, CloudTodoRepository, CloudGroupRepository } from './supabase-db.js?v3127';
+import { uuid, todayStr } from './util.js?v31211';
+import { USE_SUPABASE } from './config.js?v31211';
+import { supaState, getCloudUser, saveCloudUser, CloudTodoRepository, CloudGroupRepository } from './supabase-db.js?v31211';
 
 /* 在线走云端、离线回本机（离线期间的改动回到在线后可用「上传本机数据到云端」补传；自动队列在 P3） */
 /* v2.5 本地优先：读取永远走本机（秒开、无网络依赖）；
@@ -237,7 +237,10 @@ export function setMeta(key, value) {
 export const GroupRepository = {
   getGroups: () => getAll('groups'),
   getGroupById: (id) => getOne('groups', id).then((v) => v || null),
-  createGroup: (g) => put('groups', g).then(() => cloudSafe(() => CloudGroupRepository.createGroup(g))),
+  createGroup: (g) => put('groups', g).then(async () => {
+    // v3.12.12：登录态下建群必须真正写入云端，失败要抛错提示，避免「本地有、云端没有」
+    if (cloudOn()) await CloudGroupRepository.createGroup(g);
+  }),
   deleteGroup: (id) => del('groups', id).then(() => cloudSafe(() => CloudGroupRepository.deleteGroup(id))),
   findByCode: (code) => (cloudOn()
     ? CloudGroupRepository.findByCode(code)
