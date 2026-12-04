@@ -165,14 +165,19 @@ async function tryCloudSync() {
     const fresh = sanitizeTodos(await withTimeout(CloudTodoRepository.getTodos(), 20000, '云端回读'));
     step('5 云端回读 ' + fresh.length + ' 篇');
     const freshIds = {};
-    fresh.forEach((t) => { freshIds[t.id] = 1; });
+    for (const ft of fresh) { if (ft && ft.id) freshIds[ft.id] = 1; }
     const prevSync = lastSyncAt;
     for (const lt of local) {
-      if (!freshIds[lt.id] && (lt.updateTime || 0) <= prevSync) await localDelTodo(lt.id);
+      if (lt && !freshIds[lt.id] && (lt.updateTime || 0) <= prevSync) await localDelTodo(lt.id);
     }
     let pi = 0;
-    for (const t of fresh) { await withTimeout(localPutTodo(t), 10000, '本地落盘'); pi++; }
-    step('6 本地落盘 ' + pi + ' 篇');
+    for (const t of fresh) {
+      if (!t || !t.id) { step('6 跳过坏行(undefined/无id)'); continue; }
+      step('6 落盘 ' + String(t.id).slice(0, 6) + ' 开始');
+      await withTimeout(localPutTodo(t), 10000, '本地落盘');
+      pi++;
+    }
+    step('6 本地落盘 ' + pi + ' 篇完成');
     state.todos = fresh;
     try { state.groups = await CloudGroupRepository.getMyGroups(); } catch (e) { /* 群组保留本地 */ }
     step('7 群组完成');
@@ -181,7 +186,7 @@ async function tryCloudSync() {
     setBadge('ok');
     console.log('[Sync] cloud ok, todos:', fresh.length);
   } catch (e) {
-    step('失败：' + ((e && e.message) || e));
+    step('失败：' + ((e && e.message) || e) + ' |堆栈| ' + String((e && e.stack) || '').split('\n').slice(1, 3).join(' <- ').slice(0, 220));
     window.__cloudOk = false;
     window.__cloudErr = (e && (e.message || e.code || e)) || 'unknown';
     console.error('[Sync] cloud failed:', e);
