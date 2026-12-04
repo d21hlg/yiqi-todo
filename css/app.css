@@ -641,3 +641,8 @@ button, select, input { max-width: 100%; }
 .todo-page[class*="ps-"] .task-content { background: transparent; }
 .todo-page[class*="tpl-"] .task-content:empty::before,
 .todo-page[class*="ps-"] .task-content:empty::before { color: rgba(0, 0, 0, .42); }
+
+
+/* ============ v3.13 群组详情：创建人配色卡片 ============ */
+.group-mini-todo-card { background: var(--creator-color, #f3f4f6); border-radius: 12px; padding: 10px 12px; border: 1px solid rgba(0, 0, 0, .06); margin-bottom: 8px; }
+.group-mini-todo-card .btn { background: rgba(255, 255, 255, .75); }

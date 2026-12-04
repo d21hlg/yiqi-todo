@@ -526,3 +526,66 @@ export function datesForRule(rule, start, end, cal) {
 export function hasTaskFromRule(todo, ruleId) {
   return ((todo && todo.tasks) || []).some((t) => t && t.sourceRuleId === ruleId);
 }
+
+
+/* ================= v3.13 归属 / 共享 / 创建人 / 修改摘要 统一判断 ================= */
+/* 每日 vs 专题 只看 moduleType（共享字段 groupId/shareGroupIds 绝不参与归属判断） */
+export function isDailyTodoDoc(t) { return !!t && t.moduleType !== 'categorized'; }
+export function isTodoBelongsToTopicDoc(t, catId) {
+  return !!t && t.moduleType === 'categorized' && Number(t.categoryId) === Number(catId);
+}
+/* 是否共享到某群（仅群组页使用） */
+export function isTodoSharedToGroupDoc(t, gid) {
+  if (!t || !gid) return false;
+  if (t.groupId === gid) return true;
+  if (Array.isArray(t.shareGroupIds) && t.shareGroupIds.includes(gid)) return true;
+  return false;
+}
+export function isSharedToAnyGroupDoc(t) {
+  return !!t && ((!!t.isShared && !!t.groupId) || (Array.isArray(t.shareGroupIds) && t.shareGroupIds.length > 0));
+}
+export function getCreatorIdOf(t) {
+  return (t && (t.creatorOpenid || t.ownerId || t.lastEditedBy)) || '';
+}
+export const GROUP_CREATOR_COLORS = ['#DBEAFE','#DCFCE7','#FCE7F3','#FEF3C7','#EDE9FE','#CCFBF1','#FFE4E6','#E0F2FE','#F3E8FF','#ECFCCB'];
+export function hashStringToIndex(value, modulo) {
+  let hash = 0;
+  const v = String(value || '');
+  for (let i = 0; i < v.length; i += 1) hash = (hash * 31 + v.charCodeAt(i)) | 0;
+  return Math.abs(hash) % modulo;
+}
+export function getCreatorColor(creatorId) {
+  if (!creatorId) return '#F3F4F6';
+  return GROUP_CREATOR_COLORS[hashStringToIndex(creatorId, GROUP_CREATOR_COLORS.length)];
+}
+export function todoContentChanged(a, b) {
+  if (!a || !b) return true;
+  if ((a.title || '') !== (b.title || '')) return true;
+  const at = Array.isArray(a.tasks) ? a.tasks : [];
+  const bt = Array.isArray(b.tasks) ? b.tasks : [];
+  if (at.length !== bt.length) return true;
+  const am = {}; at.forEach((t) => { am[t.id] = t; });
+  for (const t of bt) {
+    const o = am[t.id];
+    if (!o) return true;
+    if ((o.text || '') !== (t.text || '') || !!o.completed !== !!t.completed) return true;
+  }
+  return false;
+}
+export function buildTodoChangeSummary(oldT, newT) {
+  const changes = [];
+  if ((oldT.title || '') !== (newT.title || '')) changes.push('标题从「' + (oldT.title || '未命名') + '」改为「' + (newT.title || '未命名') + '」');
+  const ot = Array.isArray(oldT.tasks) ? oldT.tasks : [];
+  const nt = Array.isArray(newT.tasks) ? newT.tasks : [];
+  if (ot.length !== nt.length) changes.push('任务数量从 ' + ot.length + ' 条变为 ' + nt.length + ' 条');
+  const om = {}; ot.forEach((t) => { om[t.id] = t; });
+  const nm = {}; nt.forEach((t) => { nm[t.id] = t; });
+  for (const t of nt) {
+    const o = om[t.id];
+    if (!o) { changes.push('新增任务「' + (t.text || '空任务') + '」'); continue; }
+    if ((o.text || '') !== (t.text || '')) changes.push('任务「' + (o.text || '空任务') + '」改为「' + (t.text || '空任务') + '」');
+    if (!!o.completed !== !!t.completed) changes.push('任务「' + (t.text || '空任务') + '」' + (t.completed ? '被标记完成' : '被取消完成'));
+  }
+  for (const t of ot) { if (!nm[t.id]) changes.push('删除任务「' + (t.text || '空任务') + '」'); }
+  return changes.length ? changes.slice(0, 5).join('；') : '修改了帖子内容';
+}

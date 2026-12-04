@@ -6,13 +6,13 @@ import {
   PRESET_CATEGORIES, TODO_TEMPLATES, templateMeta, getDefaultTemplateByCategory, categoryOptions,
   getTodoTitlePreview, getTodoDate, filterTodos, tasksStat, isTodoCompleted, normalizeTasks,
   todayStr, shiftDate, dayInfo, fmtMinute, daysInMonth, tsToDateStr, esc, debounce, uid, uuid, formatDailyTodoTitle, getDailyTodoByDate, dailyHasContent, mergeDuplicateDailyTodos
-} from './util.js?v31212';
-import { TodoRepository, GroupRepository, getLocalUser, saveLocalUser, newTodoDoc, exportAll, importAll, uploadLocalToCloud } from './db.js?v31212';
-import { USE_SUPABASE, SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v31212';
-import { initAuth, supaState, signInWithEmail, signOutCloud, verifyWithCode, signInWithPasswordOrSignup, CloudTodoRepository, CloudGroupRepository } from './supabase-db.js?v31212';
-import { createPaperEditor } from './paper.js?v31212';
-import { getTodoProgress, weekUnfinishedDates, fmtShortDate, sortTopicTodos, THEMES, THEME_BGS, datesForRule, hasTaskFromRule, defaultCalendar, isChinaLegalHoliday, safeTasksArray } from './util.js?v31212';
-import { getMeta, setMeta, localSnapshot, getTombstones, localPutTodo, localDelTodo, localPutGroup, localDelGroup } from './db.js?v31212';
+} from './util.js?v31213';
+import { TodoRepository, GroupRepository, getLocalUser, saveLocalUser, newTodoDoc, exportAll, importAll, uploadLocalToCloud } from './db.js?v31213';
+import { USE_SUPABASE, SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v31213';
+import { initAuth, supaState, signInWithEmail, signOutCloud, verifyWithCode, signInWithPasswordOrSignup, CloudTodoRepository, CloudGroupRepository } from './supabase-db.js?v31213';
+import { createPaperEditor } from './paper.js?v31213';
+import { getTodoProgress, weekUnfinishedDates, fmtShortDate, sortTopicTodos, THEMES, THEME_BGS, datesForRule, hasTaskFromRule, defaultCalendar, isChinaLegalHoliday, safeTasksArray, isTodoSharedToGroupDoc, getCreatorIdOf, getCreatorColor, tasksStat as tasksStat2 } from './util.js?v31213';
+import { getMeta, setMeta, localSnapshot, getTombstones, localPutTodo, localDelTodo, localPutGroup, localDelGroup } from './db.js?v31213';
 
 const view = document.getElementById('view');
 const tabbar = document.getElementById('tabbar');
@@ -203,6 +203,7 @@ async function tryCloudSync() {
     window.__cloudFreshAt = Date.now();
     step('8 同步完成 state=' + fresh.length);
     setBadge('ok');
+    maybeNotifyEditRecords();
     console.log('[Sync] cloud ok, todos:', fresh.length);
     // v3.12.7：同步完成后刷新当前视图（数据已在 state.todos，但屏幕可能还是同步前的空列表）；
     // 正在输入/编辑页时不打扰，避免抢焦点收键盘
@@ -318,6 +319,7 @@ async function render() {
     if (route === 'daily') renderDaily();
     else if (route === 'cate') renderCate();
     else if (route === 'groups') renderGroups();
+    else if (route === 'group') renderGroupDetail(parts[1] || '');
     else if (route === 'mine') renderMine();
     else if (route === 'edit') {
       // v3.7：整篇编辑独立页取消——已有 ToDo 重定向回所属页面（新建仍走 renderEdit）
@@ -1595,7 +1597,7 @@ function renderGroups() {
             <div style="font-weight:700">${esc(g.name)}${g.ownerId === state.user.ownerId ? ' <span class="badge share">我创建的</span>' : ''}</div>
             <div class="t-mut" style="margin-top:4px">邀请码 <span class="code">${esc(g.inviteCode)}</span> · 创建 ${esc(fmtMinute(g.createTime))}</div>
           </div>
-          ${g.ownerId === state.user.ownerId ? `<button class="btn danger" data-del="${g.id}">删除</button>` : `<button class="btn ghost" data-leave="${g.id}">退出群组</button>`}
+          <span style="display:flex;gap:6px;flex-wrap:wrap"><a class="btn sm" href="#/group/${g.id}">群 ToDos ›</a>${g.ownerId === state.user.ownerId ? `<button class="btn danger" data-del="${g.id}">删除</button>` : `<button class="btn ghost" data-leave="${g.id}">退出群组</button>`}</span>
         </div>`).join('') : '<div class="empty">还没有群组</div>'}
     </div>`;
 
@@ -1659,6 +1661,160 @@ function renderGroups() {
       toast('群组已删除');
     } catch (err) { toast(err.message || '删除失败'); }
   };
+}
+
+/* ================= v3.13 群组详情（共享视图：引用原 ToDo，不复制） ================= */
+const gdState = { gid: '', group: null, members: [], todos: [], creator: 'all', interactions: {} };
+function renderGroupDetail(gid) {
+  console.log('[PageMounted] GroupDetailPage', gid);
+  document.body.classList.remove('editing');
+  destroyDailyEditor();
+  destroyCateEditor();
+  view.innerHTML = `
+    <div class="card">
+      <div class="row"><button class="btn ghost" id="gd-back">‹ 群组</button><b id="gd-title">加载中…</b></div>
+      <div class="chips" id="gd-creators" style="margin-top:8px"></div>
+    </div>
+    <div id="gd-list"><div class="empty">加载中…</div></div>`;
+  document.getElementById('gd-back').onclick = () => { location.hash = '#/groups'; };
+  gdState.gid = gid;
+  gdState.creator = 'all';
+  loadGroupDetail(gid);
+}
+async function loadGroupDetail(gid) {
+  try {
+    const g = await CloudGroupRepository.getGroupById(gid);
+    gdState.group = g;
+    const members = await CloudGroupRepository.membersOf(gid).catch(() => []);
+    const profs = await CloudGroupRepository.profilesOf((members || []).map((m) => m.user_id)).catch(() => []);
+    gdState.members = (members || []).map((m) => ({ id: m.user_id, name: ((profs || []).find((p) => p.id === m.user_id) || {}).nickname || ('成员' + String(m.user_id).slice(0, 4)) }));
+    const todos = await CloudGroupRepository.getSharedToGroup(gid);
+    gdState.todos = (todos || []).sort((a, b) => (b.updateTime || 0) - (a.updateTime || 0)); // 按最新编辑倒序
+    const inters = await CloudGroupRepository.getInteractionsFor(gid).catch(() => []);
+    gdState.interactions = {};
+    (inters || []).forEach((it) => { gdState.interactions[it.todo_id] = it; });
+    drawGroupDetail();
+  } catch (e) {
+    const el = document.getElementById('gd-list');
+    if (el) el.innerHTML = '<div class="empty">加载失败：' + esc((e && e.message) || e) + '（若提示表不存在，请先在 Supabase 执行 schema4.sql）</div>';
+  }
+}
+function gdCreatorName(cid) {
+  const m = gdState.members.find((x) => x.id === cid);
+  if (m) return m.name;
+  const uid = supaState().uid;
+  if (cid === uid) return '我';
+  return '成员' + String(cid).slice(0, 4);
+}
+function drawGroupDetail() {
+  const uid = supaState().uid;
+  document.getElementById('gd-title').textContent = gdState.group ? gdState.group.name : '群组';
+  const creators = [];
+  gdState.todos.forEach((t) => { const cid = getCreatorIdOf(t); if (cid && creators.indexOf(cid) < 0) creators.push(cid); });
+  document.getElementById('gd-creators').innerHTML =
+    `<button class="chip-btn ${gdState.creator === 'all' ? 'on' : ''}" data-gdc="all">全部</button>` +
+    creators.map((cid) => `<button class="chip-btn ${gdState.creator === cid ? 'on' : ''}" data-gdc="${esc(cid)}">${esc(gdCreatorName(cid))}</button>`).join('');
+  document.getElementById('gd-creators').onclick = (e) => {
+    const b = e.target.closest('[data-gdc]');
+    if (!b) return;
+    gdState.creator = b.dataset.gdc;
+    drawGroupDetail();
+  };
+  const list = gdState.todos.filter((t) => gdState.creator === 'all' || getCreatorIdOf(t) === gdState.creator);
+  const box = document.getElementById('gd-list');
+  if (!list.length) { box.innerHTML = '<div class="empty">该群还没有共享的 To Do（在每日/专题的共享设置里选择本群即可出现）</div>'; return; }
+  box.innerHTML = list.map((t) => {
+    const cid = getCreatorIdOf(t);
+    const color = getCreatorColor(cid);
+    const st = tasksStat(t.tasks || []);
+    const it = gdState.interactions[t.id] || { likes: [], comments: [] };
+    const liked = (it.likes || []).indexOf(uid) >= 0;
+    const mine = cid === uid || t.ownerId === uid;
+    return `
+    <div class="card group-mini-todo-card" style="--creator-color:${color}">
+      <div class="row"><b>${esc(getTodoTitlePreview(t, 26))}</b>
+        <span class="badge">${t.moduleType === 'categorized' ? '专题' + (t.categoryName && t.categoryName !== '未分类' ? '·' + esc(t.categoryName) : '') : '每日' + (t.targetDate ? ' ' + esc(t.targetDate) : '')}</span></div>
+      <div class="t-mut" style="margin-top:4px">${esc(gdCreatorName(cid))} 创建 · 更新 ${esc(fmtMinute(t.updateTime || t.createTime))} · 完成 ${st.done}/${st.total}</div>
+      <div class="row" style="margin-top:8px;gap:6px;flex-wrap:wrap">
+        <a class="btn sm" href="#/edit/${esc(t.id)}">打开原篇编辑</a>
+        <button class="btn sm ${liked ? 'primary' : 'ghost'}" data-gdlike="${esc(t.id)}">👍 ${(it.likes || []).length}${liked ? '·已赞' : ''}</button>
+        <button class="btn sm ghost" data-gdcmt="${esc(t.id)}">💬 ${(it.comments || []).length}</button>
+        ${mine ? `<button class="btn sm ghost" data-gdunshare="${esc(t.id)}">取消共享</button>` : ''}
+      </div>
+      <div id="gd-cmts-${esc(t.id)}" hidden style="margin-top:8px">
+        ${(it.comments || []).map((cm) => `<div class="t-mut" style="margin:2px 0">${esc(gdCreatorName(cm.userId))}：${esc(cm.content)}</div>`).join('')}
+        <div class="row" style="margin-top:6px"><input class="cat-input" id="gd-ci-${esc(t.id)}" placeholder="写留言/评论…" style="flex:1" /><button class="btn sm" data-gdsend="${esc(t.id)}">发送</button></div>
+      </div>
+    </div>`;
+  }).join('');
+  box.onclick = async (e) => {
+    const like = e.target.closest('[data-gdlike]');
+    const cmt = e.target.closest('[data-gdcmt]');
+    const send = e.target.closest('[data-gdsend]');
+    const unsh = e.target.closest('[data-gdunshare]');
+    try {
+      if (like) { await CloudGroupRepository.toggleLike(like.dataset.gdlike, gdState.gid, uid); const it = await CloudGroupRepository.getInteractionsFor(gdState.gid).catch(() => []); gdState.interactions = {}; (it || []).forEach((x) => { gdState.interactions[x.todo_id] = x; }); drawGroupDetail(); }
+      else if (cmt) { const el = document.getElementById('gd-cmts-' + cmt.dataset.gdcmt); if (el) el.hidden = !el.hidden; }
+      else if (send) {
+        const inp = document.getElementById('gd-ci-' + send.dataset.gdsend);
+        const txt = (inp && inp.value || '').trim();
+        if (!txt) { toast('请输入内容'); return; }
+        await CloudGroupRepository.addComment(send.dataset.gdsend, gdState.gid, uid, txt);
+        const it = await CloudGroupRepository.getInteractionsFor(gdState.gid).catch(() => []);
+        gdState.interactions = {}; (it || []).forEach((x) => { gdState.interactions[x.todo_id] = x; });
+        drawGroupDetail();
+        const el2 = document.getElementById('gd-cmts-' + send.dataset.gdsend); if (el2) el2.hidden = false;
+      } else if (unsh) {
+        if (!window.confirm('取消共享到本群？原 ToDo 不受影响。')) return;
+        const todo = state.todos.find((x) => x.id === unsh.dataset.gdunshare) || gdState.todos.find((x) => x.id === unsh.dataset.gdunshare);
+        if (todo) {
+          todo.isShared = false;
+          todo.groupId = '';
+          todo.shareGroupIds = (todo.shareGroupIds || []).filter((x) => x !== gdState.gid);
+          todo.updateTime = Date.now();
+          await TodoRepository.updateTodo(todo);
+          toast('已取消共享');
+          loadGroupDetail(gdState.gid);
+        }
+      }
+    } catch (err) { toast((err && err.message) || '操作失败'); }
+  };
+}
+
+/* ================= v3.13 上线批量通知未通知的修改记录 ================= */
+let lastNotifyAt = 0;
+function showNoticeModal(lines) {
+  let el = document.getElementById('notice-modal');
+  if (el) el.remove();
+  el = document.createElement('div');
+  el.id = 'notice-modal';
+  el.style.cssText = 'position:fixed;inset:0;z-index:210;background:rgba(0,0,0,.45);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px';
+  const box = document.createElement('div');
+  box.style.cssText = 'max-width:520px;width:100%;max-height:60vh;overflow:auto;background:#fff;border-radius:14px;padding:16px;font-size:13px;line-height:1.8';
+  box.innerHTML = '<b>你的帖子有新的修改</b><div style="margin-top:8px">' + lines.map((l) => '<div style="margin:4px 0">· ' + esc(l) + '</div>').join('') + '</div>';
+  const btn = document.createElement('button');
+  btn.className = 'btn primary';
+  btn.textContent = '知道了';
+  btn.style.marginTop = '12px';
+  btn.onclick = () => el.remove();
+  el.appendChild(box);
+  el.appendChild(btn);
+  document.body.appendChild(el);
+}
+async function maybeNotifyEditRecords() {
+  if (!USE_SUPABASE || !supaState().active) return;
+  if (Date.now() - lastNotifyAt < 60000) return;
+  lastNotifyAt = Date.now();
+  try {
+    const recs = await CloudTodoRepository.getUnnotifiedRecords();
+    if (!recs || !recs.length) return;
+    const uids = [];
+    recs.forEach((r) => { if (uids.indexOf(r.editor_id) < 0) uids.push(r.editor_id); });
+    const profs = await CloudGroupRepository.profilesOf(uids).catch(() => []);
+    const nameOf = (id) => ((profs || []).find((p) => p.id === id) || {}).nickname || ('成员' + String(id).slice(0, 4));
+    showNoticeModal(recs.map((r) => nameOf(r.editor_id) + ' 在 ' + fmtMinute(r.edited_at) + ' 修改了你的帖子，修改内容为：' + (r.change_summary || '内容修改')));
+    await CloudTodoRepository.markRecordsNotified(recs.map((r) => r.id), supaState().uid);
+  } catch (e) { console.warn('[Notify] skip:', e && e.message); }
 }
 
 /* ================= 我的 ================= */

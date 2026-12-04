@@ -9,7 +9,7 @@
 import {
   segsFromTask, richFromSegs, segStyle, segSig, emptyStyle, normalizeTitleStyle, titleStyleCss,
   UNDERLINES, COLORS, uid, esc, isHex
-} from './util.js?v31212';
+} from './util.js?v31213';
 
 let seq = 0;
 

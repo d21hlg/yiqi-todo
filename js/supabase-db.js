@@ -4,7 +4,9 @@
  * - 对 db.js 暴露与本地仓储同形的 CloudTodoRepository；群组协同为 P3（groups 表 + Realtime）；
  * - 行(row, snake_case) 与 前端文档(doc) 映射集中在 todoToRow / rowToTodo 两个函数。
  */
-import { SUPABASE_URL, SUPABASE_ANON_KEY, USE_SUPABASE } from './config.js?v31212';
+import { SUPABASE_URL, SUPABASE_ANON_KEY, USE_SUPABASE } from './config.js?v31213';
+import { buildTodoChangeSummary, todoContentChanged, isSharedToAnyGroupDoc } from './util.js?v31213';
+const _uuid = () => ((globalThis.crypto && globalThis.crypto.randomUUID) ? globalThis.crypto.randomUUID() : ('u' + Date.now().toString(16) + Math.random().toString(16).slice(2, 10)));
 
 let _sb = null;
 let _loading = null;
@@ -215,8 +217,47 @@ export const CloudTodoRepository = {
   async upsertOne(todo) {
     const uid = needUid();
     const c = await client();
+    let prev = null;
+    try {
+      if (isSharedToAnyGroupDoc(todo)) {
+        const { data } = await c.from('todos').select('*').eq('id', todo.id).maybeSingle();
+        prev = data || null;
+      }
+    } catch (e) { /* 忽略预读失败 */ }
     const { error } = await c.from('todos').upsert(todoToRow(todo, uid), { onConflict: 'id' });
     if (error) throw error;
+    // v3.13：他人修改共享 ToDo → 生成未通知修改记录（自己改自己不记录）
+    try {
+      if (prev && prev.owner_id && prev.owner_id !== uid) {
+        const oldDoc = rowToTodo(prev);
+        if (todoContentChanged(oldDoc, todo)) {
+          const { error: e2 } = await c.from('todo_edit_records').insert({
+            id: _uuid(), todo_id: todo.id, group_id: todo.groupId || (todo.shareGroupIds || [])[0] || '',
+            owner_id: prev.owner_id, editor_id: uid, edited_at: Date.now(),
+            change_summary: buildTodoChangeSummary(oldDoc, todo), notified: []
+          });
+          if (e2) console.warn('[EditRecord] insert failed:', e2.message);
+        }
+      }
+    } catch (e) { console.warn('[EditRecord]', e && e.message); }
+  },
+  async getUnnotifiedRecords() {
+    const uid = needUid();
+    const c = await client();
+    const { data, error } = await c.from('todo_edit_records').select('*').eq('owner_id', uid).order('edited_at', { ascending: true });
+    if (error) throw error;
+    return (data || []).filter((r) => !(Array.isArray(r.notified) && r.notified.includes(uid)));
+  },
+  async markRecordsNotified(ids, uid) {
+    const c = await client();
+    for (const id of ids || []) {
+      try {
+        const { data } = await c.from('todo_edit_records').select('notified').eq('id', id).maybeSingle();
+        const arr = Array.isArray(data && data.notified) ? data.notified.slice() : [];
+        if (!arr.includes(uid)) arr.push(uid);
+        await c.from('todo_edit_records').update({ notified: arr }).eq('id', id);
+      } catch (e) { /* 单条失败忽略 */ }
+    }
   },
   /* 批量上云（首次登录迁移本机数据用）；返回成功条数 */
   async upsertMany(list) {
@@ -313,6 +354,54 @@ export const CloudGroupRepository = {
     const { error } = await c.from('group_members').insert({ group_id: g.id, user_id: uid, role: 'member', status: 'active', joined_at: Date.now() });
     if (error) throw new Error('加入失败：' + (error.message || '网络异常，请稍后重试'));
     return `已加入「${g.name}」`;
+  },
+  async getGroupById(id) {
+    const c = await client();
+    const { data } = await c.from('groups').select('*').eq('id', id).maybeSingle();
+    return data ? gRowToDoc(data) : null;
+  },
+  async profilesOf(ids) {
+    if (!ids || !ids.length) return [];
+    const c = await client();
+    const { data } = await c.from('profiles').select('id,nickname').in('id', ids);
+    return data || [];
+  },
+  async getSharedToGroup(gid) {
+    const c = await client();
+    const { data, error } = await c.from('todos').select('*').eq('is_shared', true).eq('group_id', gid);
+    if (error) throw error;
+    return (data || []).map(rowToTodo);
+  },
+  async getInteractionsFor(gid) {
+    const c = await client();
+    const { data, error } = await c.from('group_interactions').select('*').eq('group_id', gid);
+    if (error) throw error;
+    return data || [];
+  },
+  async toggleLike(todoId, gid, uid) {
+    const c = await client();
+    const { data } = await c.from('group_interactions').select('*').eq('todo_id', todoId).eq('group_id', gid).maybeSingle();
+    const row = data || { id: _uuid(), todo_id: todoId, group_id: gid, likes: [], comments: [], updated_at: Date.now() };
+    const likes = Array.isArray(row.likes) ? row.likes.slice() : [];
+    const i = likes.indexOf(uid);
+    if (i >= 0) likes.splice(i, 1); else likes.push(uid);
+    row.likes = likes;
+    row.updated_at = Date.now();
+    const { error } = await c.from('group_interactions').upsert(row, { onConflict: 'todo_id,group_id' });
+    if (error) throw error;
+    return likes;
+  },
+  async addComment(todoId, gid, uid, text) {
+    const c = await client();
+    const { data } = await c.from('group_interactions').select('*').eq('todo_id', todoId).eq('group_id', gid).maybeSingle();
+    const row = data || { id: _uuid(), todo_id: todoId, group_id: gid, likes: [], comments: [], updated_at: Date.now() };
+    const comments = Array.isArray(row.comments) ? row.comments.slice() : [];
+    comments.push({ id: _uuid(), userId: uid, content: String(text || ''), createdAt: Date.now() });
+    row.comments = comments;
+    row.updated_at = Date.now();
+    const { error } = await c.from('group_interactions').upsert(row, { onConflict: 'todo_id,group_id' });
+    if (error) throw error;
+    return comments;
   },
   async membersOf(id) {
     needUid();
