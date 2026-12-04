@@ -5,20 +5,21 @@
 import {
   PRESET_CATEGORIES, TODO_TEMPLATES, templateMeta, getDefaultTemplateByCategory, categoryOptions,
   getTodoTitlePreview, getTodoDate, filterTodos, tasksStat, isTodoCompleted, normalizeTasks,
-  todayStr, shiftDate, dayInfo, fmtMinute, daysInMonth, tsToDateStr, esc, debounce, uid, formatDailyTodoTitle, getDailyTodoByDate, dailyHasContent, mergeDuplicateDailyTodos
-} from './util.js';
-import { TodoRepository, GroupRepository, getLocalUser, saveLocalUser, newTodoDoc, exportAll, importAll, uploadLocalToCloud } from './db.js';
-import { USE_SUPABASE } from './config.js';
-import { initAuth, supaState, signInWithEmail, signOutCloud, verifyWithCode, signInWithPasswordOrSignup } from './supabase-db.js';
-import { createPaperEditor } from './paper.js';
-import { getTodoProgress, weekUnfinishedDates, fmtShortDate, sortTopicTodos, THEMES, THEME_BGS, datesForRule, hasTaskFromRule, defaultCalendar } from './util.js';
-import { getMeta, setMeta, localSnapshot } from './db.js';
+  todayStr, shiftDate, dayInfo, fmtMinute, daysInMonth, tsToDateStr, esc, debounce, uid, uuid, formatDailyTodoTitle, getDailyTodoByDate, dailyHasContent, mergeDuplicateDailyTodos
+} from './util.js?v312';
+import { TodoRepository, GroupRepository, getLocalUser, saveLocalUser, newTodoDoc, exportAll, importAll, uploadLocalToCloud } from './db.js?v312';
+import { USE_SUPABASE, SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v312';
+import { initAuth, supaState, signInWithEmail, signOutCloud, verifyWithCode, signInWithPasswordOrSignup, CloudTodoRepository, CloudGroupRepository } from './supabase-db.js?v312';
+import { createPaperEditor } from './paper.js?v312';
+import { getTodoProgress, weekUnfinishedDates, fmtShortDate, sortTopicTodos, THEMES, THEME_BGS, datesForRule, hasTaskFromRule, defaultCalendar, isChinaLegalHoliday, safeTasksArray } from './util.js?v312';
+import { getMeta, setMeta, localSnapshot, getTombstones, localPutTodo, localDelTodo } from './db.js?v312';
 
 const view = document.getElementById('view');
 const tabbar = document.getElementById('tabbar');
 const toastEl = document.getElementById('toast');
 const offlineEl = document.getElementById('offline');
 
+console.log('[App] root render start (module loaded)');
 const state = {
   user: null,
   todos: [],
@@ -47,7 +48,12 @@ async function loadPrefs() {
   if (pref) state.pref = Object.assign(state.pref, pref);
   if (theme) state.theme = Object.assign(state.theme, theme);
   if (rules) state.bulkRules = rules;
-  state.workdayCal = cal || defaultCalendar(new Date().getFullYear());
+  const yy = new Date().getFullYear();
+  let wcal = cal;
+  if (!wcal || ((!wcal.holidays || !wcal.holidays.length) && (!wcal.extraWorkdays || !wcal.extraWorkdays.length) && !wcal.userEdited)) {
+    wcal = defaultCalendar(yy); // 内置中国日历；未内置年份 configured=false → 界面提示
+  }
+  state.workdayCal = wcal;
   state.daily.viewMode = state.pref.dailyMode === 'compact' ? 'compact' : 'tasks';
   state.daily.date = state.daily.date || todayStr();
   applyTheme();
@@ -67,24 +73,193 @@ function toast(msg) {
 }
 window.__toast = toast;
 
+function sanitizeTodos(list) {
+  const arr = Array.isArray(list) ? list : [];
+  arr.forEach((t) => {
+    if (!t || typeof t !== 'object') return;
+    if (!Array.isArray(t.tasks)) {
+      console.error('[DataRepair] todo.tasks 非数组，读时修复:', t.id, typeof t.tasks);
+      t.tasks = safeTasksArray(t.tasks);
+      TodoRepository.updateTodo(t).catch(() => {});
+    }
+  });
+  return arr;
+}
+
 async function reloadAll() {
+  // v2.5 本地优先：永远先读本机（无网络依赖、秒开）；云端由后台同步引擎合并
+  const snap = await localSnapshot();
+  state.todos = sanitizeTodos(snap.todos);
+  state.groups = Array.isArray(snap.groups) ? snap.groups : [];
+  state.user = snap.user;
+}
+
+/* ================= v2.5 后台云同步引擎（静默、可达才写、LWW 合并） ================= */
+let syncRunning = false;
+let syncRetried = false;
+let syncTrace = [];
+let syncStartedAt = 0;
+let syncBadgeEl = null;
+let lastSyncAt = 0;
+function setBadge(mode) {
+  if (!syncBadgeEl) {
+    syncBadgeEl = document.createElement('div');
+    syncBadgeEl.id = 'sync-badge';
+    syncBadgeEl.onclick = async () => {
+      if (syncBadgeEl.dataset.mode === 'login') { location.hash = '#/mine'; return; }
+      toast('正在尝试连接云端…');
+      await tryCloudSync();
+      if (!window.__cloudOk && supaState().active) {
+        toast('连接失败：' + (window.__cloudErr || '未知原因') + '；请到「我的 → 云端诊断」查看详情');
+      }
+    };
+    document.body.appendChild(syncBadgeEl);
+  }
+  if (!USE_SUPABASE) { syncBadgeEl.style.display = 'none'; return; }
+  if (!supaState().active) {
+    // v2.6.1：未登录明确可见，避免「以为在同步其实一直单机」
+    syncBadgeEl.style.display = '';
+    syncBadgeEl.textContent = '☁ 未登录 · 点我登录';
+    syncBadgeEl.dataset.mode = 'login';
+    return;
+  }
+  syncBadgeEl.dataset.mode = '';
+  syncBadgeEl.style.display = '';
+  if (mode === 'ok') syncBadgeEl.textContent = '☁ 已同步';
+  else if (mode === 'sync') syncBadgeEl.textContent = '☁ 同步中…';
+  else syncBadgeEl.textContent = '⚠ 单机模式 · 点我重试';
+}
+async function tryCloudSync() {
+  if (!USE_SUPABASE || !supaState().active) { setBadge('off'); return; }
+  if (syncRunning) {
+    // 看门狗：超过 40s 仍未结束的同步视为卡死，放行重试
+    if (Date.now() - syncStartedAt > 40000) { syncTrace.push('[watchdog] release stuck sync'); window.__syncTrace = syncTrace; syncRunning = false; }
+    else return;
+  }
+  syncRunning = true;
+  syncStartedAt = Date.now();
+  syncTrace = [];
+  const step = (t) => { syncTrace.push(t); window.__syncTrace = syncTrace; console.log('[Sync]', t); };
+  const withTimeout = (p, ms, label) => Promise.race([
+    p,
+    new Promise((_, rej) => setTimeout(() => rej(new Error(label + ' 超时(' + ms + 'ms)')), ms)),
+  ]);
+  setBadge('sync');
   try {
-    const [todos, groups, user] = await Promise.all([
-      TodoRepository.getTodos(), GroupRepository.getGroups(), getLocalUser()
-    ]);
-    state.todos = todos;
-    state.groups = groups;
-    state.user = user;
+    step('1 云端读取开始');
+    const cloudTodos = await withTimeout(CloudTodoRepository.getTodos(), 20000, '云端读取');
+    step('1 云端读取完成 ' + ((cloudTodos || []).length) + ' 篇');
+    const local = sanitizeTodos((await withTimeout(localSnapshot(), 15000, '本地快照')).todos);
+    step('2 本地 ' + local.length + ' 篇');
+    const tombs = await withTimeout(getTombstones(), 10000, '墓碑读取');
+    step('3 墓碑 ' + ((tombs || []).length) + ' 条');
+    for (const tb of tombs) { await CloudTodoRepository.deleteTodo(tb.id).catch(() => {}); }
+    let pushed = 0;
+    for (const lt of local) {
+      const ct = cloudTodos.find((c) => c.id === lt.id);
+      if (!ct) { await withTimeout(CloudTodoRepository.createTodo(lt), 20000, '上传新建'); pushed++; step('4 上传 ' + String(lt.id).slice(0, 6)); }
+      else if ((lt.updateTime || 0) > (ct.updateTime || 0)) { await withTimeout(CloudTodoRepository.updateTodo(lt), 20000, '上传更新'); pushed++; step('4 更新 ' + String(lt.id).slice(0, 6)); }
+    }
+    step('4 上传完成 pushed=' + pushed);
+    if (pushed > 0) toast('已同步 ' + pushed + ' 条改动到云端');
+    const fresh = sanitizeTodos(await withTimeout(CloudTodoRepository.getTodos(), 20000, '云端回读'));
+    step('5 云端回读 ' + fresh.length + ' 篇');
+    const freshIds = {};
+    for (const ft of fresh) { if (ft && ft.id) freshIds[ft.id] = 1; }
+    const prevSync = lastSyncAt;
+    for (const lt of local) {
+      if (lt && !freshIds[lt.id] && (lt.updateTime || 0) <= prevSync) await localDelTodo(lt.id);
+    }
+    let pi = 0;
+    for (const t of fresh) {
+      if (!t || !t.id) { step('6 跳过坏行(undefined/无id)'); continue; }
+      step('6 落盘 ' + String(t.id).slice(0, 6) + ' 开始');
+      await withTimeout(localPutTodo(t), 10000, '本地落盘');
+      pi++;
+    }
+    step('6 本地落盘 ' + pi + ' 篇完成');
+    state.todos = fresh;
+    try { state.groups = await CloudGroupRepository.getMyGroups(); } catch (e) { /* 群组保留本地 */ }
+    step('7 群组完成');
+    lastSyncAt = Date.now();
+    window.__cloudOk = true;
+    setBadge('ok');
+    console.log('[Sync] cloud ok, todos:', fresh.length);
+    // v3.12.7：同步完成后刷新当前视图（数据已在 state.todos，但屏幕可能还是同步前的空列表）；
+    // 正在输入/编辑页时不打扰，避免抢焦点收键盘
+    try {
+      const ae = document.activeElement;
+      const editing = ae && (ae.isContentEditable || ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT');
+      const route = (location.hash || '#/daily').replace('#/', '').split('/')[0] || 'daily';
+      if (!editing && route !== 'edit' && route !== 'panel') render();
+    } catch (e) { console.error('[Sync] render after sync failed:', e); }
   } catch (e) {
-    // 云端超时/断网：回退本机快照，保证页面一定能打开（hotfix）
-    console.error('[reloadAll] cloud failed, fallback local:', e);
-    const snap = await localSnapshot();
-    state.todos = snap.todos;
-    state.groups = snap.groups;
-    state.user = snap.user;
-    toast('网络异常：已显示本机数据，联网后自动恢复云端');
+    step('失败：' + ((e && e.message) || e) + ' |堆栈| ' + String((e && e.stack) || '').split('\n').slice(1, 3).join(' <- ').slice(0, 220));
+    window.__cloudOk = false;
+    window.__cloudErr = (e && (e.message || e.code || e)) || 'unknown';
+    console.error('[Sync] cloud failed:', e);
+    setBadge('local'); // v3.12.3：失败必须落回「单机模式·点我重试」，不能卡在「同步中」
+  } finally {
+    syncRunning = false;
   }
 }
+
+function showDiagModal(lines) {
+  let el = document.getElementById('diag-modal');
+  if (el) el.remove();
+  el = document.createElement('div');
+  el.id = 'diag-modal';
+  el.style.cssText = 'position:fixed;inset:0;z-index:200;background:rgba(0,0,0,.45);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px';
+  const box = document.createElement('div');
+  box.style.cssText = 'max-width:560px;width:100%;max-height:64vh;overflow:auto;background:#fff;border-radius:14px;padding:14px;font-size:12px;line-height:1.7;white-space:pre-wrap;word-break:break-all';
+  box.textContent = lines.join('\n');
+  const btn = document.createElement('button');
+  btn.className = 'btn ghost';
+  btn.textContent = '关闭';
+  btn.style.marginTop = '10px';
+  btn.onclick = () => el.remove();
+  el.appendChild(box);
+  el.appendChild(btn);
+  el.addEventListener('click', (e) => { if (e.target === el) el.remove(); });
+  document.body.appendChild(el);
+}
+/* v3.12.2 云端诊断：逐步探测 网络/登录/读/写/群组，真实报错直接展示给用户 */
+async function runCloudDiag() {
+  const L = ['☁ 云端诊断 ' + new Date().toLocaleString()];
+  const t0 = Date.now();
+  try {
+    const r = await fetch(SUPABASE_URL + '/rest/v1/todos?select=id&limit=1', { headers: { apikey: SUPABASE_ANON_KEY } });
+    L.push('① 网络→supabase.co：HTTP ' + r.status + '，' + (Date.now() - t0) + 'ms ' + (r.ok ? '✓' : '✗'));
+  } catch (e) { L.push('① 网络→supabase.co：失败 ✗ ' + ((e && e.message) || e) + '（当前网络连不上云端域名，请换 Wi‑Fi/手机流量后重试）'); }
+  try {
+    const s = supaState();
+    L.push('② 登录状态：' + (s.active ? '已登录 ' + (s.email || s.uid) : '未登录 ✗（请先到下方登录）'));
+  } catch (e) { L.push('② 登录状态异常：' + ((e && e.message) || e)); }
+  try {
+    const list = await CloudTodoRepository.getTodos();
+    L.push('③ 云端读取 To Do：成功 ✓（' + ((list || []).length) + ' 篇）');
+  } catch (e) { L.push('③ 云端读取 To Do：失败 ✗ ' + ((e && e.message) || e)); }
+  try {
+    const doc = { id: uuid(), title: 'diag-probe', titleCustom: true, titleStyle: null, moduleType: 'daily', categoryId: 1, categoryName: '日常每天 Todo', targetDate: todayStr(), tasks: [], templateId: 'none', colorKey: 'mint', isShared: false, groupId: '', shareGroupIds: [], isDone: false, isPinned: false, pinnedAt: '', createTime: Date.now(), updateTime: Date.now() };
+    await CloudTodoRepository.createTodo(doc);
+    await CloudTodoRepository.deleteTodo(doc.id);
+    L.push('④ 云端写入+删除探测：成功 ✓');
+  } catch (e) { L.push('④ 云端写入+删除探测：失败 ✗ ' + ((e && e.message) || e)); }
+  try {
+    const gs = await CloudGroupRepository.getMyGroups();
+    L.push('⑤ 群组读取：成功 ✓（' + ((gs || []).length) + ' 个群）');
+  } catch (e) { L.push('⑤ 群组读取：失败 ✗ ' + ((e && e.message) || e)); }
+  if (window.__syncTrace && window.__syncTrace.length) {
+    L.push('', '最近一次同步轨迹：');
+    window.__syncTrace.slice(-14).forEach((t) => L.push('  · ' + t));
+  }
+  L.push('', '说明：①失败=网络屏蔽云端域名；③④⑤失败=请截图本窗口发给助手继续修。');
+  showDiagModal(L);
+}
+function queueSync() { setTimeout(() => tryCloudSync(), 300); }
+setInterval(() => tryCloudSync(), 45000);
+window.addEventListener('online', () => queueSync());
+document.addEventListener('visibilitychange', () => { if (!document.hidden) queueSync(); });
 
 /* ================= 路由 ================= */
 function parseHash() {
@@ -102,6 +277,7 @@ async function render() {
   flushEditSave();
   flushDailySave();
   flushCateSave();
+  if (parts[0] !== 'edit') document.body.classList.remove('edit-settings-open'); // v3.1 离开编辑页收起设置抽屉
   const editingDraft = parts[0] === 'edit' && state.daily.draftId && parts[1] === state.daily.draftId;
   if (!editingDraft) cleanupDailyDraft();
   if (state.edit && state.edit.editor) { state.edit.editor.destroy(); state.edit.editor = null; }
@@ -110,6 +286,7 @@ async function render() {
   await reloadAll();
 
   const route = parts[0] || 'daily';
+  if (route !== 'daily') clearSelMode(); // v3.5：离开今日页清空选择状态
   document.querySelectorAll('#tabbar a').forEach((a) => {
     a.classList.toggle('active', a.dataset.tab === route);
   });
@@ -119,11 +296,35 @@ async function render() {
     else if (route === 'cate') renderCate();
     else if (route === 'groups') renderGroups();
     else if (route === 'mine') renderMine();
-    else if (route === 'edit') await renderEdit(parts[1], params);
+    else if (route === 'edit') {
+      // v3.7：整篇编辑独立页取消——已有 ToDo 重定向回所属页面（新建仍走 renderEdit）
+      const rid = parts[1];
+      const rt = rid && rid !== 'new' ? state.todos.find((x) => x.id === rid) : null;
+      if (rt && rt.moduleType === 'categorized') {
+        state.pref.cateMode = 'expanded';
+        state.pref.lastCateTodoId = rt.id;
+        setMeta('viewPref', state.pref);
+        history.replaceState(null, '', '#/cate');
+        renderCate();
+      } else if (rt && rt.moduleType === 'daily') {
+        if (rt.targetDate) state.daily.date = rt.targetDate;
+        state.daily.viewMode = 'tasks';
+        state.pref.dailyMode = 'tasks';
+        setMeta('viewPref', state.pref);
+        history.replaceState(null, '', '#/daily');
+        renderDaily();
+      } else {
+        await renderEdit(parts[1], params);
+      }
+    }
+    else if (route === 'panel') renderPanelPage(parts[1]);
     else renderDaily();
   }
+  window.__booted = true;
+  if (USE_SUPABASE && supaState().active && window.__cloudOk !== true) queueSync();
   } catch (err) {
     console.error('[DailyPage] load failed:', err);
+    window.__booted = true; // 错误边界也算启动成功（有可见反馈）
     try {
       view.innerHTML = `<div class="card empty">
         <div>页面加载失败</div>
@@ -141,7 +342,17 @@ window.addEventListener('error', (ev) => {
   console.error('[GlobalError]', ev.message, ev.filename, ev.lineno);
   if (window.__toast) window.__toast('页面异常：' + ev.message);
 });
-window.addEventListener('hashchange', render);
+window.addEventListener('unhandledrejection', (ev) => {
+  console.error('[UnhandledPromiseRejection]', ev.reason);
+});
+window.addEventListener('hashchange', () => {
+  console.log('[Navigation] hashchange:', location.hash);
+  render();
+});
+document.addEventListener('click', (e) => {
+  const tab = e.target.closest && e.target.closest('#tabbar a');
+  if (tab) console.log('[Navigation] tab click:', tab.dataset.tab, tab.getAttribute('href'));
+}, true);
 
 /* ================= 通用：Todo 卡片 ================= */
 function todoCardHtml(todo) {
@@ -151,7 +362,8 @@ function todoCardHtml(todo) {
   if (todo.isShared) badges.push('<span class="badge share">共享</span>');
   if (todo.isDone) badges.push('<span class="badge done">已完成</span>');
   const cat = todo.moduleType === 'categorized' && todo.categoryId ? `<span>${esc(todo.categoryName || '')}</span>` : '';
-  return `<div class="card todo-card" data-id="${todo.id}">
+  return `<div class="card todo-card ${selState.mode ? 'is-selection-mode' : ''} ${selState.ids.has(todo.id) ? 'is-selected' : ''}" data-id="${todo.id}" data-sel-id="${todo.id}">
+    ${selState.mode ? `<div class="todo-mini-select-indicator ${selState.ids.has(todo.id) ? 'is-selected' : ''}">${selState.ids.has(todo.id) ? '✓' : ''}</div>` : ''}
     <div class="title">${isTodoCompleted(todo) ? '<span class="todo-completed-label">【已完成】</span>' : ''}${esc(getTodoTitlePreview(todo, 24))}</div>
     <div class="meta">
       ${badges.join('')}
@@ -219,14 +431,13 @@ async function createDailyDoc() {
   state.daily.creating = true;
   try {
     const date = state.daily.date;
-    const tpl = getDefaultTemplateByCategory(1);
     const doc = newTodoDoc({
       moduleType: 'daily',
       targetDate: date,
       title: formatDailyTodoTitle(date),
       titleCustom: true,
-      templateId: tpl,
-      paperStyle: (templateMeta(tpl) || {}).paper || 'plain',
+      templateId: 'none', // v3.6：新建不强制套用默认模板
+      paperStyle: 'plain',
       tasks: [{ id: uid('t'), text: '', completed: false, hasCheckbox: true }]
     }, state.user);
     await TodoRepository.createTodo(doc);
@@ -260,6 +471,7 @@ async function flushDailySave() {
   doc.titleCustom = true;
   try {
     await TodoRepository.updateTodo(doc);
+    queueSync(); // v2.6：落库后触发后台云同步
     const i = state.todos.findIndex((t) => t.id === doc.id);
     if (i >= 0) state.todos[i] = doc;
     if (state.daily.draftId === doc.id && tasks.some((t) => (t.text || '').trim())) state.daily.draftId = null;
@@ -314,33 +526,42 @@ function renderDaily() {
   const mergedAll = mergeDuplicateDailyTodos(allDaily);
   const dayTodo = getDailyTodoByDate(mergedAll, d);
   if (dayTodo && dayTodo._mergedFrom) delete dayTodo._mergedFrom;
-  const compactList = mergedAll.filter(dailyHasContent).map((t) => {
+  // v3.10：每日缩小版 = 全部「每日 ToDo」（不按日期过滤、不含专题；专题 ToDo 只在专题页显示；置顶仅影响每日内部排序）
+  const compactList = mergedAll.map((t) => {
     const s = getTodoProgress(t);
+    const isCate = t.moduleType === 'categorized';
     return {
       id: t.id,
-      title: (t.title || '').trim() || formatDailyTodoTitle(t.targetDate),
-      date: t.targetDate,
+      moduleType: t.moduleType || 'daily',
+      isPinned: !!t.isPinned,
+      categoryName: t.categoryName || '',
+      title: (t.title || '').trim() || (isCate ? getTodoTitlePreview(t, 24) : formatDailyTodoTitle(t.targetDate)),
+      date: isCate ? fmtMinute(t.createTime || t.updateTime || Date.now()).slice(0, 10) : t.targetDate,
+      upd: t.updateTime || t.createTime || 0,
       done: s.completedTasks, total: s.totalTasks, percent: s.progressPercent,
       doneAll: isTodoCompleted(t)
     };
-  }).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  }).sort((a, b) => ((b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0))
+    || (a.date === b.date ? (b.upd - a.upd) : ((a.date || '') < (b.date || '') ? 1 : -1))); // v3.11: 每日缩小版按当篇日期从晚到早
+  if (state.daily.viewMode !== 'compact') clearSelMode(); // v3.5：切换出缩小版时清空选择状态
   const stat = dayTodo ? getTodoProgress(dayTodo) : null;
   const week = weekUnfinishedDates(state.todos, todayStr());
   console.log('[DailyPage] selectedDate:', d, 'viewMode:', state.daily.viewMode, 'dailyTodo:', dayTodo ? dayTodo.id : null);
 
   const head = `
-    <div class="date-head">
-      <button class="arrow-btn" id="d-prev">‹</button>
-      <div>
-        <div class="big-date">${esc(info.label)}</div>
-        <div class="sub">${esc(d)} ${esc(info.week)}</div>
+    <div class="today-compact-header">
+      <div class="today-date-week-row">
+        <button class="arrow-btn" id="d-prev">‹</button>
+        <span class="today-date-text">${esc(info.label)}</span>
+        ${isToday ? `<span class="today-week-text">${esc(info.week)}</span>` : ''}
+        <button class="arrow-btn" id="d-next">›</button>
+        ${isToday ? '' : '<button class="arrow-btn today-back" id="d-today">今天</button>'}
       </div>
-      <button class="arrow-btn" id="d-next">›</button>
-      <input type="date" id="d-pick" value="${d}" />
-      ${isToday ? '' : '<button class="arrow-btn" id="d-today">回到今天</button>'}
-      <div class="spacer"></div>
-      <button class="btn" id="d-mode">${state.daily.viewMode === 'tasks' ? '切换为缩小版' : '切换为展开视图'}</button>
-      ${state.daily.viewMode === 'tasks' ? '<button class="btn primary" id="d-add">＋ 添加任务</button>' : ''}
+      <div class="today-action-row">
+        <input type="date" class="today-date-filter" id="d-pick" value="${d}" />
+        <button class="btn" id="d-mode">${state.daily.viewMode === 'tasks' ? '切换缩小' : '展开视图'}</button>
+        <button class="btn primary" id="d-add">新建 todo</button>
+      </div>
     </div>`;
   const weekRow = week.length ? `
     <div class="card week-chips">
@@ -353,19 +574,32 @@ function renderDaily() {
     view.innerHTML = head + weekRow + `
       <div id="d-compact">
         ${compactList.length ? compactList.map((c) => `
-        <div class="card daily-compact-card" data-date="${esc(c.date)}">
+        <div class="card daily-compact-card ${selState.mode ? 'is-selection-mode' : ''} ${selState.ids.has(c.id) ? 'is-selected' : ''}" data-date="${esc(c.date)}" data-mod="${esc(c.moduleType)}" data-sel-id="${esc(c.id)}">
+          ${selState.mode ? `<div class="todo-mini-select-indicator ${selState.ids.has(c.id) ? 'is-selected' : ''}">${selState.ids.has(c.id) ? '✓' : ''}</div>` : ''}
           <div class="dcc-row">
-            <span class="dcc-title">${c.doneAll ? '<span class="todo-completed-label">【已完成】</span>' : ''}${esc(c.title)}</span>
-            <span class="dcc-stat">完成 ${c.done} / ${c.total} · ${c.percent}%</span>
+            <span class="dcc-title">${c.isPinned ? '<span class="badge share">置顶</span>' : ''}${c.moduleType === 'categorized' ? `<span class="badge">专题${c.categoryName && c.categoryName !== '未分类' ? '·' + esc(c.categoryName) : ''}</span>` : ''}${c.doneAll ? '<span class="todo-completed-label">【已完成】</span>' : ''}${esc(c.title)}</span>
+            <span class="dcc-stat">${c.moduleType === 'categorized' ? esc(c.date) + ' · ' : ''}完成 ${c.done} / ${c.total} · ${c.percent}%</span>
           </div>
           <div class="progress-track"><div class="progress-fill" style="width:${c.percent}%"></div></div>
-        </div>`).join('') : '<div class="empty">还没有带任务的每日 Todo，切回展开视图添加第一条任务</div>'}
-      </div>`;
+        </div>`).join('') : '<div class="empty">还没有带任务的 ToDo，切回展开视图添加第一条任务</div>'}
+      </div>
+      ${selState.mode ? selectionBarHtml() : ''}`;
     bindDailyHead(d);
     bindWeekChips();
-    document.getElementById('d-compact').addEventListener('click', (e) => {
+    const dcomp = document.getElementById('d-compact');
+    if (selState.mode) bindSelectionBar(() => renderDaily());
+    attachLongPressSelect(dcomp, () => renderDaily());
+    dcomp.addEventListener('click', (e) => {
       const card = e.target.closest('.daily-compact-card');
       if (!card) return;
+      if (card.dataset.mod === 'categorized') {
+        // v3.7：点专题卡片 → 跳到专题页放大版直接编辑
+        state.pref.cateMode = 'expanded';
+        state.pref.lastCateTodoId = card.dataset.selId;
+        setMeta('viewPref', state.pref);
+        location.hash = '#/cate';
+        return;
+      }
       state.daily.date = card.dataset.date;
       state.daily.viewMode = 'tasks';
       state.pref.dailyMode = 'tasks';
@@ -385,7 +619,13 @@ function renderDaily() {
         <div class="progress-track"><div class="progress-fill" id="d-fill" style="width:${stat ? stat.progressPercent : 0}%"></div></div>
       </div>
       ${dayTodo ? `<div id="daily-mount"></div>
-        <div class="daily-open-row"><a class="btn sm" href="#/edit/${dayTodo.id}">修改 / 模板 / 共享 ›</a></div>`
+        <div class="card todo-bottom-actions" id="d-bottom">
+          <button class="btn" data-pinbtn>${dayTodo.isPinned ? '取消置顶' : '整篇置顶'}</button>
+          <button class="btn" data-bpan="bulk">批量添加</button>
+          <button class="btn" data-bpan="tpl">模板</button>
+          <button class="btn" data-bpan="share">共享</button>
+        </div>
+        <div class="tool-pan pan-slot" id="d-bslot" hidden></div>`
       : `<div class="empty" id="daily-empty">
           <div>${isToday ? '今日还没有任务' : '这一天还没有任务'}</div>
           <div class="t-mut">添加第一条任务时才会创建当天 Todo（标题自动为 ${esc(formatDailyTodoTitle(d))}；查看日期不会创建空 Todo）</div>
@@ -417,9 +657,9 @@ function renderDaily() {
   const headAdd = document.getElementById('d-add');
   if (headAdd) {
     headAdd.onclick = () => {
-      console.log('[AddTask] clicked (head), selectedDate:', d);
-      if (state.daily.editor && state.daily.editor.addRow) state.daily.editor.addRow();
-      else toast('编辑器未就绪，请重试');
+      // v3.1：顶部「新建 todo」与专题「＋ 新建」行为一致 → 进入编辑页新建
+      console.log('[CreateTodo] head button clicked, selectedDate:', d);
+      location.hash = `#/edit/new?module=daily&date=${d}`;
     };
   }
 
@@ -431,9 +671,11 @@ function renderDaily() {
     editable: true, // v2.3.2 hotfix：放大版=可编辑+一级编辑栏可点开（上轮只读化是回归根因）
     paperClass: '', // 模板样式由整页容器 .todo-page 承载，避免双层背景
     initial: { title: '', titleStyle: null, tasks: dayTodo.tasks || [] },
-    onChange: (payload) => { updateProgressDom('d', payload.tasks); scheduleDailySave(); },
-    onPanelOpen: makePanelOpener(() => state.daily.editor, () => (dailySave && dailySave.doc) || dayTodo, () => scheduleDailySave())
+    onChange: (payload) => { updateProgressDom('d', payload.tasks); scheduleDailySave(); }
   });
+  bindBottomActions('d-bottom', 'd-bslot',
+    makePanelOpener(() => state.daily.editor, () => (dailySave && dailySave.doc) || dayTodo, () => scheduleDailySave()),
+    { getDoc: () => (dailySave && dailySave.doc) || dayTodo, afterChange: () => scheduleDailySave() });
   dailySave = { timer: 0, dirty: false, doc: dayTodo, editor: state.daily.editor };
   window.__flushDailySave = flushDailySave;
 }
@@ -466,11 +708,16 @@ async function flushCateSave() {
   const doc = cateSave.doc;
   const payload = cateSave.editor.getPayload();
   doc.tasks = normalizeTasks(payload.tasks);
+  // v3.7：标题在放大版内直接编辑，随 titleStyle 一起保存；清空标题回落派生标题
+  const titleText = (payload.title || '').trim();
+  doc.titleCustom = !!titleText;
+  doc.title = titleText || ((doc.tasks.find((t) => (t.text || '').trim()) || {}).text || '').trim() || '未命名 Todo';
+  doc.titleStyle = payload.titleStyle || null;
   doc.isDone = isTodoCompleted(doc.tasks);
   doc.updateTime = Date.now();
   doc.lastEditedBy = state.user.ownerId;
   doc.lastEditedByName = state.user.nickName;
-  try { await TodoRepository.updateTodo(doc); } catch (e) { toast('保存失败：' + e.message); }
+  try { await TodoRepository.updateTodo(doc); queueSync(); } catch (e) { toast('保存失败：' + e.message); }
 }
 function destroyCateEditor() {
   if (cateSave) { clearTimeout(cateSave.timer); if (cateSave.editor) cateSave.editor.destroy(); }
@@ -499,9 +746,40 @@ function bindDailyHead(d) {
     setMeta('viewPref', state.pref);
     renderDaily();
   };
+  // v3.9: d-add has real handler in ALL view modes / network states / dates
+  const dAdd = document.getElementById('d-add');
+  if (dAdd) {
+    dAdd.onclick = async () => {
+      console.log('[AddTask] d-add clicked, viewMode:', state.daily.viewMode, 'date:', d);
+      try {
+        if (state.daily.viewMode === 'compact') {
+          flushDailySave();
+          state.daily.viewMode = 'tasks';
+          state.pref.dailyMode = 'tasks';
+          setMeta('viewPref', state.pref);
+          const exists = getDailyTodoByDate(state.todos.filter((x) => x && x.moduleType !== 'categorized'), state.daily.date || d);
+          if (!exists) await createDailyDoc();
+          renderDaily();
+        } else if (state.daily.editor && state.daily.editor.addRow) {
+          state.daily.editor.addRow();
+          return;
+        } else {
+          await createDailyDoc();
+          renderDaily();
+        }
+        const el = document.querySelector('#daily-mount .task-content');
+        if (el) el.focus();
+      } catch (err) {
+        console.error('[AddTask] create failed', err);
+        toast('新建失败：' + ((err && err.message) || err) + '，请重试');
+      }
+    };
+  }
 }
 
 function renderCate() {
+  console.log('[PageMounted] CatePage');
+  clearSelMode(); // v3.6：进入专题页先退出选择模式（与今日页共用 selState）
   document.body.classList.remove('editing');
   destroyDailyEditor();
   destroyCateEditor();
@@ -510,7 +788,7 @@ function renderCate() {
   const mode = state.pref.cateMode === 'expanded' ? 'expanded' : 'compact';
 
   view.innerHTML = `
-    <div class="card">
+    <div class="card cate-toolbar">
       <div class="row" style="flex-wrap:wrap">
         <span class="lbl">月份</span>
         <input type="month" id="f-month" value="${esc(f.selectedMonth)}" />
@@ -531,6 +809,7 @@ function renderCate() {
         <div class="spacer"></div>
         <button class="btn" id="f-mode">${mode === 'compact' ? '切换为放大版' : '切换为缩小版'}</button>
         <button class="btn" id="f-new">＋ 新建</button>
+        <button class="btn" id="f-more">更多设置</button>
       </div>
     </div>
     <div id="c-body"></div>`;
@@ -551,15 +830,40 @@ function renderCate() {
     );
   }
 
+  let moreOpen = false;
+  function cateMoreDrawer(inner) {
+    return `<div class="cate-more-drawer" id="c-more" ${moreOpen ? '' : 'hidden'}>
+      <div class="row drawer-head"><b>更多设置</b><div class="spacer"></div><button type="button" class="btn ghost sm" id="c-more-close">关闭</button></div>
+      ${inner}
+    </div>`;
+  }
+  function bindCateMore() {
+    const mc = document.getElementById('c-more-close');
+    if (mc) mc.onclick = () => {
+      moreOpen = false;
+      const d = document.getElementById('c-more'); if (d) d.hidden = true;
+      const mb = document.getElementById('f-more'); if (mb) mb.classList.remove('on');
+    };
+    const mb = document.getElementById('f-more'); if (mb) mb.classList.toggle('on', moreOpen);
+  }
+
   function updateList() {
     const body = document.getElementById('c-body');
     const list = filteredList();
     if (mode === 'compact') {
       const sorted = sortTopicTodos(list);
-      body.innerHTML = sorted.length
+      body.innerHTML = (sorted.length
         ? sorted.map(todoCardHtml).join('')
-        : '<div class="empty">没有符合条件的专题 Todo（专题不记录开始/结束日，只按创建与修改时间管理）</div>';
+        : '<div class="empty">没有符合条件的专题 Todo（专题不记录开始/结束日，只按创建与修改时间管理）</div>')
+        + cateMoreDrawer(`<div class="card todo-bottom-actions" id="c-bottom">
+            <button class="btn" data-bpan="bulk">批量添加</button>
+          </div>
+          <div class="tool-pan pan-slot" id="c-bslot" hidden></div>`)
+        + (selState.mode ? selectionBarHtml() : '');
+      if (sorted.length) attachLongPressSelect(body, updateList); // v3.6：专题缩小版长按/右键多选删除
+      bindBottomActions('c-bottom', 'c-bslot', makePanelOpener(() => null, () => null, () => {}), null);
       body.onclick = (e) => {
+        if (e.defaultPrevented || selState.mode) return; // 选择模式/长按刚触发时不打开
         const card = e.target.closest('.todo-card');
         if (!card) return;
         state.pref.lastCateTodoId = card.dataset.id;
@@ -567,28 +871,24 @@ function renderCate() {
         setMeta('viewPref', state.pref);
         renderCate();
       };
+      if (selState.mode) bindSelectionBar(updateList);
+      bindCateMore();
       return;
     }
     /* 放大版：默认打开上一次浏览的专题 Todo */
     let doc = state.todos.find((t) => t.id === state.pref.lastCateTodoId && t.moduleType === 'categorized');
     if (!doc || (list.length && !list.some((t) => t.id === doc.id))) doc = list[0];
     if (!doc) {
+      // 空数据/上次记录的 Todo 已删除 → 回缩小版；必须走 renderCate 重读偏好，
+      // 不能递归 updateList（mode 常量未变会死循环，导致专题页栈溢出白屏）
       state.pref.cateMode = 'compact';
       setMeta('viewPref', state.pref);
-      updateList();
+      renderCate();
       return;
     }
     const stat = getTodoProgress(doc);
+    // v3.7：「整篇编辑」独立入口删除——标题/格式/设置直接在放大版内使用
     body.innerHTML = `
-      <div class="card row" style="flex-wrap:wrap">
-        <b>${doc.isPinned ? '<span class="badge share">置顶</span>' : ''}${esc(getTodoTitlePreview(doc, 30))}</b>
-        <div class="spacer"></div>
-        <select id="c-pick" class="cat-input" style="max-width:40%">
-          ${sortTopicTodos(list).map((t) => `<option value="${t.id}" ${t.id === doc.id ? 'selected' : ''}>${esc(getTodoTitlePreview(t, 18))}</option>`).join('')}
-        </select>
-        <button class="btn sm" id="c-pin">${doc.isPinned ? '取消置顶' : '置顶'}</button>
-        <a class="btn sm" href="#/edit/${doc.id}">修改 / 模板 / 共享 ›</a>
-      </div>
       <div class="todo-page ${paperClassOf(doc.templateId)}" id="c-page">
         <div class="card progress-card mini-progress">
           <div class="row"><span class="pct" id="c-pct">${stat.progressPercent}%</span><div class="spacer"></div>
@@ -596,32 +896,48 @@ function renderCate() {
           <div class="progress-track"><div class="progress-fill" id="c-fill" style="width:${stat.progressPercent}%"></div></div>
         </div>
         <div id="cate-mount"></div>
-      </div>`;
+      </div>
+      ${cateMoreDrawer(`<div class="form-row drawer-pick"><span class="lbl">ToDo 类别</span>
+          <select id="c-pick" class="cat-input">
+            ${categoryOptions(state.user.customCategories).filter((o) => Number(o.id) !== 1).map((o) => `<option value="${o.id}" ${Number(doc.categoryId) === Number(o.id) ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="card todo-bottom-actions" id="c-bottom">
+          <button class="btn" data-pinbtn>${doc.isPinned ? '取消置顶' : '整篇置顶'}</button>
+          <button class="btn" data-bpan="bulk">批量添加</button>
+          <button class="btn" data-bpan="tpl">模板</button>
+          <button class="btn" data-bpan="share">共享</button>
+        </div>
+        <div class="tool-pan pan-slot" id="c-bslot" hidden></div>`)}
+      ${selState.mode ? selectionBarHtml() : ''}`;
     document.getElementById('c-pick').onchange = (e) => {
-      state.pref.lastCateTodoId = e.target.value;
-      setMeta('viewPref', state.pref);
-      renderCate();
-    };
-    document.getElementById('c-pin').onclick = async () => {
-      doc.isPinned = !doc.isPinned;
-      doc.pinnedAt = doc.isPinned ? new Date().toISOString() : '';
+      // v3.8：「切换专题」= 修改当前这篇 ToDo 的类别字段（不只是切换展示）
+      const opt = e.target.options[e.target.selectedIndex];
+      doc.categoryId = Number(e.target.value);
+      doc.categoryName = opt ? opt.textContent : '';
       doc.updateTime = Date.now();
-      await TodoRepository.updateTodo(doc);
-      toast(doc.isPinned ? '已置顶' : '已取消置顶');
+      doc.lastEditedBy = state.user.ownerId;
+      doc.lastEditedByName = state.user.nickName;
+      TodoRepository.updateTodo(doc);
+      if (cateSave && cateSave.doc === doc) cateSave.dirty = true;
+      toast('已移入类别「' + doc.categoryName + '」');
       renderCate();
     };
     const editor = createPaperEditor({
       mount: document.getElementById('cate-mount'),
-      hideTitle: true,
+      hideTitle: false,
       editable: true,
       paperClass: '',
-      initial: { title: '', titleStyle: null, tasks: doc.tasks || [] },
-      onChange: (payload) => { updateProgressDom('c', payload.tasks); scheduleCateSave(); },
-      onPanelOpen: makePanelOpener(() => state.cate.editor, () => (cateSave && cateSave.doc) || doc, () => scheduleCateSave())
+      initial: { title: doc.title || '', titleStyle: doc.titleStyle || null, tasks: doc.tasks || [] },
+      onChange: (payload) => { updateProgressDom('c', payload.tasks); scheduleCateSave(); }
     });
+    bindBottomActions('c-bottom', 'c-bslot',
+      makePanelOpener(() => state.cate.editor, () => (cateSave && cateSave.doc) || doc, () => scheduleCateSave()),
+      { getDoc: () => (cateSave && cateSave.doc) || doc, afterChange: () => scheduleCateSave() });
     cateSave = { timer: 0, dirty: false, doc, editor };
     state.cate.doc = doc;
     state.cate.editor = editor;
+    bindCateMore();
   }
 
   monthEl.onchange = () => {
@@ -640,33 +956,210 @@ function renderCate() {
   };
   document.getElementById('f-mode').onclick = () => {
     flushCateSave();
+    clearSelMode();
     state.pref.cateMode = mode === 'compact' ? 'expanded' : 'compact';
     setMeta('viewPref', state.pref);
     renderCate();
   };
   document.getElementById('f-new').onclick = () => { location.hash = '#/edit/new?module=categorized'; };
+  const fmore = document.getElementById('f-more');
+  if (fmore) fmore.onclick = () => {
+    moreOpen = !moreOpen;
+    const d = document.getElementById('c-more'); if (d) d.hidden = !moreOpen;
+    fmore.classList.toggle('on', moreOpen);
+  };
   updateList();
+}
+
+/* ---------- v2.4 Todo 下方独立设置区（模板/共享/更多），与文字编辑栏分离 ---------- */
+function bindBottomActions(barId, slotId, opener, pinInfo) {
+  const bar = document.getElementById(barId);
+  const slot = document.getElementById(slotId);
+  if (!bar || !slot) return;
+  // v3.2：批量添加 / 模板 / 共享 → 跳转独立面板页（#/panel/<id>），不再在当前页 inline 展开
+  bar.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-bpan]');
+    if (!b) return;
+    const id = b.dataset.bpan;
+    console.log('[BottomBar] open as page:', id);
+    bar.querySelectorAll('[data-bpan]').forEach((x) => x.classList.remove('on'));
+    const cur = location.hash || '#/daily';
+    panelCtx = {
+      id,
+      back: cur.indexOf('#/panel') === 0 ? '#/daily' : cur,
+      getEditor: () => null,
+      getDoc: (pinInfo && pinInfo.getDoc) || (() => null),
+      afterChange: async () => {
+        const d0 = pinInfo && pinInfo.getDoc && pinInfo.getDoc();
+        if (d0 && d0.id) {
+          try { await TodoRepository.updateTodo(d0); } catch (err) { console.error('[PanelSave]', err); }
+        } else if (pinInfo && pinInfo.afterChange) {
+          try { pinInfo.afterChange(); } catch (err) { console.error('[PanelAfterChange]', err); }
+        }
+      }
+    };
+    slot.hidden = true;
+    location.hash = '#/panel/' + id;
+  });
+  // v3.0：整篇置顶 = 一级入口（与 批量添加/模板/共享 同行）
+  const pb = bar.querySelector('[data-pinbtn]');
+  if (pb && pinInfo) {
+    pb.onclick = async () => {
+      const d0 = pinInfo.getDoc && pinInfo.getDoc();
+      if (!d0) { toast('尚未创建，无法置顶'); return; }
+      d0.isPinned = !d0.isPinned;
+      d0.pinnedAt = d0.isPinned ? new Date().toISOString() : '';
+      pb.textContent = d0.isPinned ? '取消置顶' : '整篇置顶';
+      const sp = document.getElementById('e-pin');
+      if (sp) sp.textContent = d0.isPinned ? '取消置顶' : '置顶（专题缩小版顶部）';
+      await pinInfo.afterChange();
+      toast(d0.isPinned ? '已置顶' : '已取消置顶');
+    };
+  }
+}
+
+/* ---------- v3.5 缩小版长按选择 + 单个/批量删除 ---------- */
+const selState = { mode: false, ids: new Set() };
+let selLpTimer = 0;
+let selLpFired = false;
+function clearSelMode() { selState.mode = false; selState.ids.clear(); }
+function selectionBarHtml() {
+  return `<div class="todo-selection-action-bar" id="sel-bar">
+    <button type="button" class="todo-selection-cancel-button" id="sel-cancel">取消</button>
+    <div class="todo-selection-count" id="sel-count">已选 ${selState.ids.size} 项</div>
+    <button type="button" class="todo-selection-delete-button" id="sel-del" ${selState.ids.size ? '' : 'disabled'}>删除</button>
+  </div>`;
+}
+function bindSelectionBar(rerender) {
+  const c = document.getElementById('sel-cancel');
+  const d = document.getElementById('sel-del');
+  if (c) c.onclick = () => { clearSelMode(); rerender(); };
+  if (d) d.onclick = () => { deleteTodosByIdsPreserveScroll([...selState.ids], rerender); };
+}
+async function deleteTodosByIdsPreserveScroll(ids, rerender) {
+  if (!ids || !ids.length) return;
+  const msg = ids.length === 1 ? '确定删除这个 ToDo 吗？' : ('确定删除选中的 ' + ids.length + ' 个 ToDo 吗？');
+  if (!window.confirm(msg)) return;
+  const sy = window.scrollY || 0;
+  let n = 0;
+  try {
+    for (const id of ids) { await TodoRepository.deleteTodo(id); n++; }
+  } catch (e) { console.error('[BulkDelete]', e); toast('删除失败：' + ((e && e.message) || e)); }
+  await reloadAll(); // v3.5：从存储刷新 state.todos，避免缩小版列表残留幽灵卡片
+  clearSelMode();
+  if (rerender) rerender();
+  // 删除后页面不跳动：双 rAF 复原滚动位置（缩小版无输入法场景）
+  requestAnimationFrame(() => { try { window.scrollTo(0, sy); } catch (e) {} requestAnimationFrame(() => { try { window.scrollTo(0, sy); } catch (e) {} }); });
+  if (n) toast('已删除 ' + n + ' 个 ToDo');
+}
+function attachLongPressSelect(container, rerender) {
+  if (!container || container.__lpBound) return;
+  container.__lpBound = true;
+  let sx = 0, sy = 0;
+  const cancel = () => { if (selLpTimer) { clearTimeout(selLpTimer); selLpTimer = 0; } };
+  container.addEventListener('pointerdown', (e) => {
+    const card = e.target.closest && e.target.closest('[data-sel-id]');
+    if (!card || selState.mode) return;           // 选择模式下不再触发长按
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    cancel();
+    selLpFired = false;
+    const id = card.dataset.selId;
+    sx = e.clientX || 0; sy = e.clientY || 0;
+    selLpTimer = setTimeout(() => {
+      selLpFired = true;
+      selState.mode = true;
+      selState.ids.add(id);
+      if (navigator.vibrate) { try { navigator.vibrate(15); } catch (err) { /* noop */ } }
+      rerender();
+    }, 500);
+  });
+  container.addEventListener('pointermove', (e) => {
+    if (selLpTimer && (Math.abs((e.clientX || 0) - sx) > 10 || Math.abs((e.clientY || 0) - sy) > 10)) cancel();
+  });
+  container.addEventListener('pointerup', cancel);
+  container.addEventListener('pointercancel', cancel);
+  container.addEventListener('contextmenu', (e) => {
+    e.preventDefault(); // 移动端禁系统长按菜单
+    // v3.6：PC 端右键卡片 = 直接进入选择模式并选中该卡片
+    const card = e.target.closest && e.target.closest('[data-sel-id]');
+    if (!card) return;
+    cancel();
+    if (!selState.mode) { selState.mode = true; selLpFired = true; }
+    selState.ids.add(card.dataset.selId);
+    rerender();
+  });
+  // 捕获阶段拦截点击：选择模式=切换选中；长按刚触发=吞掉本次点击；否则放行原有打开逻辑
+  container.addEventListener('click', (e) => {
+    const card = e.target.closest && e.target.closest('[data-sel-id]');
+    if (!card) return;
+    if (selLpFired) { e.preventDefault(); e.stopPropagation(); selLpFired = false; return; }
+    if (!selState.mode) return;
+    e.preventDefault(); e.stopPropagation();
+    const id = card.dataset.selId;
+    if (selState.ids.has(id)) selState.ids.delete(id); else selState.ids.add(id);
+    if (selState.ids.size === 0) { clearSelMode(); }
+    rerender();
+  }, true);
+}
+
+/* ---------- v3.2 二级功能独立页面：#/panel/tpl | share | bulk ---------- */
+const PANEL_TITLES = { tpl: '模板', share: '共享', bulk: '批量添加' };
+let panelCtx = null;
+
+function renderPanelPage(id) {
+  console.log('[PageMounted] PanelPage', id);
+  document.body.classList.remove('editing');
+  destroyDailyEditor();
+  if (!panelCtx || panelCtx.id !== id) { location.hash = '#/daily'; return; }
+  const ctx = panelCtx;
+  view.innerHTML = `
+    <div class="edit-head panel-head">
+      <a class="btn" id="pan-back" href="${esc(ctx.back)}">← 返回</a>
+      <div style="font-weight:700">${esc(PANEL_TITLES[id] || id)}</div>
+      <div class="spacer"></div>
+    </div>
+    <div class="card tool-pan panel-page-slot" id="pan-page-slot"></div>`;
+  const backBtn = document.getElementById('pan-back');
+  if (backBtn) backBtn.onclick = () => { panelCtx = null; };
+  const slot = document.getElementById('pan-page-slot');
+  const opener = makePanelOpener(ctx.getEditor, ctx.getDoc, ctx.afterChange);
+  opener(id, slot);
 }
 
 /* ---------- v2.3.2 共享面板生成器：今日/专题放大版的编辑工具面板 ---------- */
 function makePanelOpener(getEditor, getDoc, afterChange) {
   return (id, slot) => {
-    const editor = getEditor();
-    const doc = getDoc();
-    if (!doc || !editor) return;
+    const editor = (typeof getEditor === 'function' && getEditor()) || null;
+    const doc = (typeof getDoc === 'function' && getDoc()) || null;
+    if (!doc && id !== 'bulk') return; // v3.2：面板页里 editor 可为空；批量添加不依赖 doc
     if (id === 'tpl') {
-      slot.innerHTML = `<div class="pan-lbl">模板（仅名称）</div>
-        <div class="tpl-names">${TODO_TEMPLATES.map((t) => `<button class="chip-btn ${doc.templateId === t.id ? 'on' : ''}" data-tpl="${t.id}">${esc(t.name)}</button>`).join('')}</div>`;
+      // v3.3：点击模板名称 → 套用并在下方显示缩小版预览（标题「今日任务」/ task「修改模板」）；
+      // 预览复用正式样式类（paper + tpl-* + ps-* + todo-title-input + task-row），字体格式与当篇 todo 一致
+      const paintTplPreview = (tplId) => {
+        const pv = slot.querySelector('#tpl-preview');
+        if (!pv) return;
+        const meta = TODO_TEMPLATES.find((t) => t.id === tplId) || TODO_TEMPLATES[0];
+        pv.innerHTML = `
+          <div class="paper tpl-preview-paper ${esc(meta.cls || '')} ps-${esc(meta.paper || 'plain')}">
+            <div class="todo-title-input todo-title-static">今日任务</div>
+            <div class="task-row level-1 tpl-preview-row"><span class="pcheck"></span><div class="task-content">修改模板</div></div>
+          </div>`;
+      };
+      slot.innerHTML = `<div class="pan-lbl">模板（点击名称即套用，下方为缩小预览）</div>
+        <div class="tpl-names tpl-names-grid">${TODO_TEMPLATES.map((t) => `<button class="chip-btn ${doc.templateId === t.id ? 'on' : ''}" data-tpl="${t.id}">${esc(t.name)}</button>`).join('')}</div>
+        <div class="tpl-preview-panel" id="tpl-preview"></div>`;
+      paintTplPreview(doc.templateId);
       slot.onclick = (e) => {
         const b = e.target.closest('[data-tpl]');
         if (!b) return;
         doc.templateId = b.dataset.tpl;
-        editor.setPaperAppearance(paperClassOf(doc.templateId));
+        if (editor) editor.setPaperAppearance(paperClassOf(doc.templateId));
         const pg = slot.closest('.todo-page');
         if (pg) {
           pg.className = pg.className.split(/\s+/).filter((c) => !/^tpl-/.test(c) && !/^ps-/.test(c)).join(' ') + ' ' + paperClassOf(doc.templateId);
         }
         slot.querySelectorAll('[data-tpl]').forEach((x) => x.classList.toggle('on', x === b));
+        paintTplPreview(doc.templateId);
         afterChange();
       };
     } else if (id === 'share') {
@@ -676,12 +1169,21 @@ function makePanelOpener(getEditor, getDoc, afterChange) {
           <option value="">选择群组…</option>
           ${state.groups.map((g) => `<option value="${g.id}" ${doc.groupId === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}
         </select></div>
+        ${doc.groupId ? '<div class="form-row"><button class="btn ghost" id="p-copy">复制邀请码</button></div>' : ''}
         ${!state.groups.length ? '<div class="t-mut">还没有群组：登录云端后在「群组」页创建</div>' : ''}`;
       const sw = slot.querySelector('#p-share');
       const gp = slot.querySelector('#p-group');
       sw.onclick = () => { doc.isShared = !doc.isShared; sw.classList.toggle('on', doc.isShared); gp.disabled = !doc.isShared; afterChange(); };
       gp.onchange = () => { doc.groupId = gp.value; afterChange(); };
-    } else if (id === 'more') {
+      const cp = slot.querySelector('#p-copy');
+      if (cp) cp.onclick = () => {
+        const g = state.groups.find((x) => x.id === doc.groupId);
+        if (!g) return;
+        const txt = g.inviteCode;
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(() => toast('邀请码已复制：' + txt), () => toast('邀请码：' + txt));
+        else toast('邀请码：' + txt);
+      };
+    } else if (id === 'bulk' || id === 'more') {
       renderBulkPanel(slot);
     }
   };
@@ -696,8 +1198,9 @@ function renderBulkPanel(slot) {
     <div class="form-row"><input class="cat-input" id="bk-text" placeholder="任务文字，如：早上吃药" /></div>
     <div class="form-row">
       <select id="bk-type" class="cat-input">
-        <option value="weekly">每周几</option>
-        <option value="legal-workday">法定工作日</option>
+        <option value="weekly">每周重复</option>
+        <option value="legal-workday">中国法定工作日</option>
+        <option value="legal-holiday">中国法定节假日</option>
         <option value="date-range">指定日期范围</option>
       </select>
     </div>
@@ -708,6 +1211,7 @@ function renderBulkPanel(slot) {
     </div>
     <div class="form-row"><label class="t-mut"><input type="checkbox" id="bk-check" checked /> 带勾选框（参与完成统计）</label></div>
     <div class="form-row"><button class="btn primary" id="bk-run">生成到每日 Todo</button></div>
+    ${cal.configured === false ? `<div class="t-mut" style="margin:6px 0">『${cal.year} 年』中国法定节假日尚未内置（以国务院当年通知为准），请在下方手动配置节假日与调休补班日。</div>` : `<div class="t-mut" style="margin:6px 0">已按中国 ${cal.year} 年日历识别节假日/调休；可在下方手动修正。</div>`}
     <div class="pan-lbl" style="margin-top:10px">法定节假日日历（本地配置，可调休）</div>
     <div class="form-row"><textarea class="cat-input" id="bk-hol" rows="2" placeholder="节假日，逗号分隔：2026-01-01,2026-01-02">${(cal.holidays || []).join(',')}</textarea></div>
     <div class="form-row"><textarea class="cat-input" id="bk-extra" rows="2" placeholder="调休上班日，逗号分隔">${(cal.extraWorkdays || []).join(',')}</textarea></div>
@@ -724,7 +1228,7 @@ function renderBulkPanel(slot) {
   slot.querySelectorAll('[data-wd]').forEach((c) => { c.onclick = () => c.classList.toggle('on'); });
   slot.querySelector('#bk-cal').onclick = () => {
     const parse = (v) => String(v || '').split(/[,，\s]+/).map((x) => x.trim()).filter(Boolean);
-    state.workdayCal = Object.assign({}, cal, { holidays: parse(slot.querySelector('#bk-hol').value), extraWorkdays: parse(slot.querySelector('#bk-extra').value) });
+    state.workdayCal = Object.assign({}, cal, { holidays: parse(slot.querySelector('#bk-hol').value), extraWorkdays: parse(slot.querySelector('#bk-extra').value), userEdited: true });
     setMeta('workdayCal', state.workdayCal);
     toast('日历已保存');
   };
@@ -749,7 +1253,7 @@ function renderBulkPanel(slot) {
     for (const date of dates) {
       let todo = state.todos.find((t) => t.moduleType === 'daily' && t.targetDate === date);
       if (!todo) {
-        todo = newTodoDoc({ moduleType: 'daily', targetDate: date, title: formatDailyTodoTitle(date), titleCustom: true, templateId: getDefaultTemplateByCategory(1), tasks: [] }, state.user);
+        todo = newTodoDoc({ moduleType: 'daily', targetDate: date, title: formatDailyTodoTitle(date), titleCustom: true, templateId: 'none', tasks: [] }, state.user);
         await TodoRepository.createTodo(todo);
         state.todos.push(todo);
       }
@@ -778,6 +1282,7 @@ function renderBulkPanel(slot) {
 
 /* ================= 编辑页（详情即编辑，自动保存） ================= */
 async function renderEdit(idOrNew, params) {
+  console.log('[PageMounted] EditPage', idOrNew, params && String(params));
   document.body.classList.add('editing');
   const isNew = !idOrNew || idOrNew === 'new';
   let doc;
@@ -809,10 +1314,18 @@ async function renderEdit(idOrNew, params) {
       <button class="btn" id="e-save">${isNew ? '保存' : '保存'}</button>
     </div>
     <div class="edit-layout">
-      <div class="edit-main"><div id="pe-mount"></div></div>
-      <aside class="edit-side" id="e-side">
-        <div class="card">
-          <div class="row" style="margin-bottom:8px"><b>设置</b></div>
+      <div class="edit-main"><div id="pe-mount"></div>
+        <div class="card todo-bottom-actions" id="e-bottom">
+          <button class="btn" id="e-settings-btn">设置</button>
+          <button class="btn" data-bpan="bulk">批量添加</button>
+          <button class="btn" data-bpan="tpl">模板</button>
+          <button class="btn" data-bpan="share">共享</button>
+        </div>
+        <div class="tool-pan pan-slot" id="e-bslot" hidden></div>
+      </div>
+      <aside class="edit-side edit-settings" id="e-side">
+        <div class="card settings-card">
+          <div class="row" style="margin-bottom:6px"><b>设置</b><div class="spacer"></div><button class="btn ghost sm" id="e-settings-close">收起 ▾</button></div>
           <div class="form-row">
             <span class="lbl">模块</span>
             <div class="seg-select" id="e-module">
@@ -855,40 +1368,29 @@ async function renderEdit(idOrNew, params) {
     mount: document.getElementById('pe-mount'),
     initial: { title: isNew ? '' : (doc.titleCustom ? (doc.title || '') : ''), titleStyle: doc.titleStyle, tasks: doc.tasks },
     paperClass: paperClassOf(doc.templateId),
-    onChange: () => { state.edit.dirty = true; scheduleAutoSave(); },
-    onPanelOpen: (id, slot) => {
-      if (id === 'tpl') {
-        slot.innerHTML = `<div class="pan-lbl">模板（仅名称）</div>
-          <div class="tpl-names">${TODO_TEMPLATES.map((t) => `<button class="chip-btn ${cur.templateId === t.id ? 'on' : ''}" data-tpl="${t.id}">${esc(t.name)}</button>`).join('')}</div>`;
-        slot.onclick = (e) => {
-          const b = e.target.closest('[data-tpl]');
-          if (!b) return;
-          cur.templateId = b.dataset.tpl;
-          editor.setPaperAppearance(paperClassOf(cur.templateId));
-          wrapPageClass();
-          slot.querySelectorAll('[data-tpl]').forEach((x) => x.classList.toggle('on', x === b));
-          state.edit.dirty = true;
-          scheduleAutoSave();
-        };
-      } else if (id === 'share') {
-        slot.innerHTML = `<div class="pan-lbl">共享设置</div>
-          <div class="form-row"><span class="lbl">是否共享</span><div class="switch ${cur.isShared ? 'on' : ''}" id="p-share"></div></div>
-          <div class="form-row"><select id="p-group" ${cur.isShared ? '' : 'disabled'}>
-            <option value="">选择群组…</option>
-            ${state.groups.map((g) => `<option value="${g.id}" ${cur.groupId === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}
-          </select></div>
-          ${!state.groups.length ? '<div class="t-mut">还没有群组：登录云端后在「群组」页创建即可跨设备共享</div>' : '<div class="t-mut">共享后群组成员可查看并协同编辑任务内容</div>'}`;
-        const sw = slot.querySelector('#p-share');
-        const gp = slot.querySelector('#p-group');
-        sw.onclick = () => { cur.isShared = !cur.isShared; sw.classList.toggle('on', cur.isShared); gp.disabled = !cur.isShared; state.edit.dirty = true; scheduleAutoSave(); };
-        gp.onchange = () => { cur.groupId = gp.value; state.edit.dirty = true; scheduleAutoSave(); };
-      } else if (id === 'more') {
-        renderBulkPanel(slot);
-      }
-    }
+    onChange: () => { state.edit.dirty = true; scheduleAutoSave(); }
   });
   state.edit.editor = editor;
   wrapPageClass();
+  bindBottomActions('e-bottom', 'e-bslot',
+    makePanelOpener(() => state.edit.editor, () => cur, () => { state.edit.dirty = true; scheduleAutoSave(); }),
+    { getDoc: () => cur, afterChange: async () => { state.edit.dirty = true; await saveNow('silent'); } });
+
+  // v3.6：设置模块固定底部；「设置」按钮开合紧凑抽屉（移动端），按钮不吃焦点（键盘不下滑）
+  const setBtn = document.getElementById('e-settings-btn');
+  const toggleSettings = (open) => {
+    if (open === undefined) open = !document.body.classList.contains('edit-settings-open');
+    document.body.classList.toggle('edit-settings-open', open);
+    if (setBtn) setBtn.classList.toggle('on', open);
+  };
+  if (setBtn) {
+    setBtn.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); });
+    setBtn.addEventListener('touchstart', (e) => { e.preventDefault(); e.stopPropagation(); }, { passive: false });
+    setBtn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); toggleSettings(); });
+  }
+  const setClose = document.getElementById('e-settings-close');
+  if (setClose) setClose.onclick = () => toggleSettings(false);
+  state.edit.closeSettings = () => document.body.classList.remove('edit-settings-open');
 
   // 桌面端把「编辑工具」模块移到右侧栏（移动端保持在纸张下方）
   const toolsEl = document.getElementById('pe-tools');
@@ -910,6 +1412,7 @@ async function renderEdit(idOrNew, params) {
     pinBtn.textContent = doc.isPinned ? '取消置顶' : '置顶（专题缩小版顶部）';
     toast(doc.isPinned ? '已置顶' : '已取消置顶');
   };
+  state.edit.syncPinLabel = () => { /* 置顶入口移至设置抽屉（e-pin），底部栏不再放整篇置顶 */ };
 
   function collectSettings() {
     const moduleType = document.querySelector('#e-module .seg.active').dataset.m;
@@ -950,6 +1453,7 @@ async function renderEdit(idOrNew, params) {
     const next = buildDoc();
     if (state.edit.isNew) {
       await TodoRepository.createTodo(next);
+      queueSync();
       state.edit.isNew = false;
       state.edit.doc = next;
       state.todos.push(next);
@@ -959,6 +1463,7 @@ async function renderEdit(idOrNew, params) {
       if (saveStateEl()) saveStateEl().textContent = '已保存 ' + fmtMinute(next.updateTime);
     } else {
       await TodoRepository.updateTodo(next);
+      queueSync();
       state.edit.doc = next;
       const i = state.todos.findIndex((t) => t.id === next.id);
       if (i >= 0) state.todos[i] = next;
@@ -997,7 +1502,8 @@ async function renderEdit(idOrNew, params) {
   };
   document.getElementById('e-date').onchange = () => { state.edit.dirty = true; scheduleAutoSave(); };
   document.getElementById('e-cat').onchange = () => { state.edit.dirty = true; scheduleAutoSave(); };
-  document.getElementById('e-tpl').onclick = (e) => {
+  const tplPanelEl = document.getElementById('e-tpl');
+  if (tplPanelEl) tplPanelEl.onclick = (e) => {
     const item = e.target.closest('.tpl-item');
     if (!item) return;
     document.querySelectorAll('#e-tpl .tpl-item').forEach((t) => t.classList.toggle('active', t === item));
@@ -1005,7 +1511,8 @@ async function renderEdit(idOrNew, params) {
     state.edit.dirty = true;
     scheduleAutoSave();
   };
-  document.getElementById('e-share').onclick = () => {
+  const shareToggleEl = document.getElementById('e-share');
+  if (shareToggleEl) shareToggleEl.onclick = () => {
     const sw = document.getElementById('e-share');
     sw.classList.toggle('on');
     document.getElementById('e-group').disabled = !sw.classList.contains('on');
@@ -1018,7 +1525,8 @@ async function renderEdit(idOrNew, params) {
     state.edit.dirty = true;
     scheduleAutoSave();
   };
-  document.getElementById('e-group').onchange = () => { state.edit.dirty = true; scheduleAutoSave(); };
+  const groupSelEl = document.getElementById('e-group');
+  if (groupSelEl) groupSelEl.onchange = () => { state.edit.dirty = true; scheduleAutoSave(); };
   const delBtn = document.getElementById('e-del');
   if (delBtn) delBtn.onclick = async () => {
     if (!window.confirm('确认删除这条 To Do？')) return;
@@ -1037,6 +1545,7 @@ window.addEventListener('beforeunload', () => { flushEditSave(); flushDailySave(
 
 /* ================= 群组（本地演示，字段与小程序一致） ================= */
 function renderGroups() {
+  console.log('[PageMounted] GroupsPage');
   document.body.classList.remove('editing');
   destroyCateEditor();
   const cloud = USE_SUPABASE && supaState().active;
@@ -1081,13 +1590,18 @@ function renderGroups() {
   };
   document.getElementById('g-join').onclick = async () => {
     const code = document.getElementById('g-code').value.trim();
+    console.log('[JoinGroup] before join', { isLoggedIn: !!(USE_SUPABASE && supaState().active), currentUserId: state.user && state.user.ownerId, inviteCode: code });
     if (!code) { toast('请输入邀请码'); return; }
     try {
       const msg = await GroupRepository.joinByCode(code);
+      console.log('[JoinGroup] success', msg);
       toast(msg);
       await reloadAll();
       renderGroups();
-    } catch (e) { toast(e.message || '加入失败：网络异常，请稍后重试'); }
+    } catch (e) {
+      console.error('[JoinGroup] failed', e);
+      toast(e && e.message ? '加入群组失败：' + e.message : '加入群组失败，请重试');
+    }
   };
   document.getElementById('g-list').onclick = async (e) => {
     const id = e.target.dataset && e.target.dataset.del;
@@ -1103,6 +1617,7 @@ function renderGroups() {
 
 /* ================= 我的 ================= */
 function renderMine() {
+  console.log('[PageMounted] MinePage');
   document.body.classList.remove('editing');
   const supa = supaState();
   const total = state.todos.length;
@@ -1128,6 +1643,7 @@ function renderMine() {
       <div class="t-mut">已登录：${esc(supa.email)}</div>
       <div class="row" style="flex-wrap:wrap;margin-top:8px">
         <button class="btn primary" id="m-upcloud">上传本机数据到云端</button>
+        <button class="btn ghost" id="m-diag">云端诊断</button>
         <button class="btn ghost" id="m-signout">退出登录</button>
       </div>
       <div class="t-mut" style="margin-top:8px">已登录且在线时，To Do 读写云端（多设备同步）；离线或未登录时回落本机存储。</div>` : `
@@ -1245,11 +1761,20 @@ function renderMine() {
     mPwBtn.disabled = false;
     mPwBtn.textContent = '密码登录/注册';
   };
+  const mDiagBtn = document.getElementById('m-diag');
+  if (mDiagBtn) mDiagBtn.onclick = () => { runCloudDiag(); };
   const mUpBtn = document.getElementById('m-upcloud');
   if (mUpBtn) mUpBtn.onclick = async () => {
     mUpBtn.disabled = true;
-    try { const n = await uploadLocalToCloud(); toast('已上传 ' + n + ' 条 To Do 到云端'); render(); }
-    catch (e) { toast('上传失败：' + (e.message || e)); mUpBtn.disabled = false; }
+    try {
+      await tryCloudSync();
+      if (window.__cloudOk) toast('已同步到云端');
+      else {
+        const why = window.__cloudErr || '';
+        toast('同步失败：' + (why || '云端不可达') + (String(why).indexOf('fetch') >= 0 || String(why).indexOf('Load') >= 0 || String(why).indexOf('network') >= 0 ? '（网络连不上云端，请切换 Wi-Fi/流量后重试）' : ''));
+      }
+      render();
+    } catch (e) { toast('同步失败：' + (e.message || e)); mUpBtn.disabled = false; }
   };
   view.querySelectorAll('[data-theme-id]').forEach((b) => {
     b.onclick = () => {
@@ -1322,14 +1847,25 @@ window.addEventListener('online', syncOffline);
 window.addEventListener('offline', syncOffline);
 syncOffline();
 
-if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+const SW_ENABLED = false; // v2.4.1 排障期临时关闭 SW：保证所有设备立刻拿最新代码；稳定后改回 true
+if (SW_ENABLED && 'serviceWorker' in navigator && location.protocol !== 'file:') {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(() => { /* 部分环境（如 file://）不支持 */ });
   });
 }
 
 /* v2.2.1：首渲染立即执行、不被 SDK 加载阻塞；登录会话后台恢复，完成后自动整页刷新 */
-loadPrefs().then(() => render());
-initAuth(() => { render(); })
+loadPrefs().then(() => {
+  const h = location.hash || '';
+  if (h.indexOf('#error=') === 0) {
+    const p = new URLSearchParams(h.slice(7));
+    const desc = p.get('error_description') || p.get('error_code') || '验证失败';
+    console.error('[Auth] redirect error:', h);
+    setTimeout(() => toast('邮箱验证未通过：' + decodeURIComponent(desc.replace(/\+/g, ' ')) + '。请改用「重新发送验证邮件 + 6 位验证码」登录'), 600);
+    history.replaceState(null, '', location.pathname + location.search + '#/mine');
+  }
+  render();
+});
+initAuth(() => { setBadge('sync'); queueSync(); render(); })
   .then(() => { if (supaState().active) render(); })
   .catch(() => { /* SDK 加载失败：保持本地模式，登录按钮会提示重试 */ });
