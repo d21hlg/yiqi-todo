@@ -108,15 +108,22 @@ function tx(store, mode, fn) {
         throw e;
       });
     }
-    // 内存降级路径
+    // 内存降级路径（v3.12.6 全防御：undefined 值/坏元素一律忽略，绝不抛错中断同步）
     const arr = memStore(store);
+    for (let mi = arr.length - 1; mi >= 0; mi--) { if (!arr[mi] || typeof arr[mi] !== 'object') arr.splice(mi, 1); }
     const fakeReq = { result: undefined };
-    const keyOf = (v) => (store === 'meta' ? v.key : v.id);
+    const keyOf = (v) => (v ? (store === 'meta' ? v.key : v.id) : undefined);
     const fakeStore = {
-      getAll: () => { fakeReq.result = arr.map((x) => Object.assign({}, x)); return fakeReq; },
-      get: (k) => { const hit = arr.find((x) => keyOf(x) === k); fakeReq.result = hit ? Object.assign({}, hit) : undefined; return fakeReq; },
-      put: (v) => { const i = arr.findIndex((x) => keyOf(x) === keyOf(v)); if (i >= 0) arr[i] = Object.assign({}, v); else arr.push(Object.assign({}, v)); return fakeReq; },
-      delete: (k) => { const i = arr.findIndex((x) => keyOf(x) === k); if (i >= 0) arr.splice(i, 1); return fakeReq; }
+      getAll: () => { fakeReq.result = arr.filter((x) => x && typeof x === 'object').map((x) => Object.assign({}, x)); return fakeReq; },
+      get: (k) => { const hit = arr.find((x) => x && keyOf(x) === k); fakeReq.result = hit ? Object.assign({}, hit) : undefined; return fakeReq; },
+      put: (v) => {
+        if (!v || typeof v !== 'object' || keyOf(v) === undefined) { console.warn('[Storage] mem put 忽略无效值, store=', store); return fakeReq; }
+        const vk = keyOf(v);
+        const i = arr.findIndex((x) => x && keyOf(x) === vk);
+        if (i >= 0) arr[i] = Object.assign({}, v); else arr.push(Object.assign({}, v));
+        return fakeReq;
+      },
+      delete: (k) => { const i = arr.findIndex((x) => x && keyOf(x) === k); if (i >= 0) arr.splice(i, 1); return fakeReq; }
     };
     const req = fn(fakeStore);
     return Promise.resolve(req && req.result !== undefined ? req.result : undefined);
@@ -125,7 +132,13 @@ function tx(store, mode, fn) {
 
 const getAll = (store) => tx(store, 'readonly', (s) => s.getAll());
 const getOne = (store, key) => tx(store, 'readonly', (s) => s.get(key));
-const put = (store, val) => tx(store, 'readwrite', (s) => s.put(val));
+const put = (store, val) => {
+  if (val === undefined || val === null) {
+    console.warn('[Storage] put 忽略 undefined/null, store=', store);
+    return Promise.resolve();
+  }
+  return tx(store, 'readwrite', (s) => s.put(val));
+};
 const del = (store, key) => tx(store, 'readwrite', (s) => s.delete(key));
 
 /* ---------- Web 端本地用户（无登录系统时字段保留，接后端后可替换） ---------- */
