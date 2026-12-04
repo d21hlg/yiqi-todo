@@ -4,7 +4,7 @@
  * - 对 db.js 暴露与本地仓储同形的 CloudTodoRepository；群组协同为 P3（groups 表 + Realtime）；
  * - 行(row, snake_case) 与 前端文档(doc) 映射集中在 todoToRow / rowToTodo 两个函数。
  */
-import { SUPABASE_URL, SUPABASE_ANON_KEY, USE_SUPABASE } from './config.js?v31211';
+import { SUPABASE_URL, SUPABASE_ANON_KEY, USE_SUPABASE } from './config.js?v31212';
 
 let _sb = null;
 let _loading = null;
@@ -279,6 +279,13 @@ export const CloudGroupRepository = {
     if (g.owner_id !== uid) throw new Error('权限不足：仅创建者可删除群组');
     const { error } = await c.from('groups').delete().eq('id', id);
     if (error) throw new Error('删除失败：' + (error.message || '网络异常'));
+  },
+  async leaveGroup(id) {
+    // v3.12.13：非创建者也能把自己从群里移除（清掉旧群残留）
+    const uid = needUid();
+    const c = await client();
+    const { error } = await c.from('group_members').delete().eq('group_id', id).eq('user_id', uid);
+    if (error) throw new Error('退出失败：' + (error.message || '网络异常'));
   },
   async findByCode(code) {
     const c = await client();

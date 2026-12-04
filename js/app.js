@@ -6,13 +6,13 @@ import {
   PRESET_CATEGORIES, TODO_TEMPLATES, templateMeta, getDefaultTemplateByCategory, categoryOptions,
   getTodoTitlePreview, getTodoDate, filterTodos, tasksStat, isTodoCompleted, normalizeTasks,
   todayStr, shiftDate, dayInfo, fmtMinute, daysInMonth, tsToDateStr, esc, debounce, uid, uuid, formatDailyTodoTitle, getDailyTodoByDate, dailyHasContent, mergeDuplicateDailyTodos
-} from './util.js?v31211';
-import { TodoRepository, GroupRepository, getLocalUser, saveLocalUser, newTodoDoc, exportAll, importAll, uploadLocalToCloud } from './db.js?v31211';
-import { USE_SUPABASE, SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v31211';
-import { initAuth, supaState, signInWithEmail, signOutCloud, verifyWithCode, signInWithPasswordOrSignup, CloudTodoRepository, CloudGroupRepository } from './supabase-db.js?v31211';
-import { createPaperEditor } from './paper.js?v31211';
-import { getTodoProgress, weekUnfinishedDates, fmtShortDate, sortTopicTodos, THEMES, THEME_BGS, datesForRule, hasTaskFromRule, defaultCalendar, isChinaLegalHoliday, safeTasksArray } from './util.js?v31211';
-import { getMeta, setMeta, localSnapshot, getTombstones, localPutTodo, localDelTodo, localPutGroup, localDelGroup } from './db.js?v31211';
+} from './util.js?v31212';
+import { TodoRepository, GroupRepository, getLocalUser, saveLocalUser, newTodoDoc, exportAll, importAll, uploadLocalToCloud } from './db.js?v31212';
+import { USE_SUPABASE, SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v31212';
+import { initAuth, supaState, signInWithEmail, signOutCloud, verifyWithCode, signInWithPasswordOrSignup, CloudTodoRepository, CloudGroupRepository } from './supabase-db.js?v31212';
+import { createPaperEditor } from './paper.js?v31212';
+import { getTodoProgress, weekUnfinishedDates, fmtShortDate, sortTopicTodos, THEMES, THEME_BGS, datesForRule, hasTaskFromRule, defaultCalendar, isChinaLegalHoliday, safeTasksArray } from './util.js?v31212';
+import { getMeta, setMeta, localSnapshot, getTombstones, localPutTodo, localDelTodo, localPutGroup, localDelGroup } from './db.js?v31212';
 
 const view = document.getElementById('view');
 const tabbar = document.getElementById('tabbar');
@@ -1595,7 +1595,7 @@ function renderGroups() {
             <div style="font-weight:700">${esc(g.name)}${g.ownerId === state.user.ownerId ? ' <span class="badge share">我创建的</span>' : ''}</div>
             <div class="t-mut" style="margin-top:4px">邀请码 <span class="code">${esc(g.inviteCode)}</span> · 创建 ${esc(fmtMinute(g.createTime))}</div>
           </div>
-          ${g.ownerId === state.user.ownerId ? `<button class="btn danger" data-del="${g.id}">删除</button>` : ''}
+          ${g.ownerId === state.user.ownerId ? `<button class="btn danger" data-del="${g.id}">删除</button>` : `<button class="btn ghost" data-leave="${g.id}">退出群组</button>`}
         </div>`).join('') : '<div class="empty">还没有群组</div>'}
     </div>`;
 
@@ -1634,6 +1634,19 @@ function renderGroups() {
     }
   };
   document.getElementById('g-list').onclick = async (e) => {
+    const leaveId = e.target.dataset && e.target.dataset.leave;
+    if (leaveId) {
+      if (!window.confirm('退出该群组？退出后不再看到共享给该群的 To Do。')) return;
+      try {
+        await CloudGroupRepository.leaveGroup(leaveId).catch(() => {});
+        await localDelGroup(leaveId).catch(() => {});
+        state.groups = (state.groups || []).filter((g) => g.id !== leaveId);
+        if (window.__cloudFreshGroups) window.__cloudFreshGroups = window.__cloudFreshGroups.filter((g) => g.id !== leaveId);
+        renderGroups();
+        toast('已退出群组');
+      } catch (err) { toast(err.message || '退出失败'); }
+      return;
+    }
     const id = e.target.dataset && e.target.dataset.del;
     if (!id) return;
     if (!window.confirm('删除这个群组？（不会删除已共享的 To Do，但其共享状态需重新选择群组）')) return;
