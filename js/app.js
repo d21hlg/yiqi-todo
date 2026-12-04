@@ -97,6 +97,8 @@ async function reloadAll() {
 /* ================= v2.5 后台云同步引擎（静默、可达才写、LWW 合并） ================= */
 let syncRunning = false;
 let syncRetried = false;
+let syncTrace = [];
+let syncStartedAt = 0;
 let syncBadgeEl = null;
 let lastSyncAt = 0;
 function setBadge(mode) {
@@ -129,56 +131,66 @@ function setBadge(mode) {
 }
 async function tryCloudSync() {
   if (!USE_SUPABASE || !supaState().active) { setBadge('off'); return; }
-  if (syncRunning) return;
+  if (syncRunning) {
+    // 看门狗：超过 40s 仍未结束的同步视为卡死，放行重试
+    if (Date.now() - syncStartedAt > 40000) { syncTrace.push('[watchdog] release stuck sync'); window.__syncTrace = syncTrace; syncRunning = false; }
+    else return;
+  }
   syncRunning = true;
+  syncStartedAt = Date.now();
+  syncTrace = [];
+  const step = (t) => { syncTrace.push(t); window.__syncTrace = syncTrace; console.log('[Sync]', t); };
+  const withTimeout = (p, ms, label) => Promise.race([
+    p,
+    new Promise((_, rej) => setTimeout(() => rej(new Error(label + ' 超时(' + ms + 'ms)')), ms)),
+  ]);
   setBadge('sync');
   try {
-    const cloudTodos = await CloudTodoRepository.getTodos(); // 能走到这里=云端可达
-    const local = sanitizeTodos((await localSnapshot()).todos);
-    const tombs = await getTombstones();
+    step('1 云端读取开始');
+    const cloudTodos = await withTimeout(CloudTodoRepository.getTodos(), 20000, '云端读取');
+    step('1 云端读取完成 ' + ((cloudTodos || []).length) + ' 篇');
+    const local = sanitizeTodos((await withTimeout(localSnapshot(), 15000, '本地快照')).todos);
+    step('2 本地 ' + local.length + ' 篇');
+    const tombs = await withTimeout(getTombstones(), 10000, '墓碑读取');
+    step('3 墓碑 ' + ((tombs || []).length) + ' 条');
     for (const tb of tombs) { await CloudTodoRepository.deleteTodo(tb.id).catch(() => {}); }
     let pushed = 0;
     for (const lt of local) {
       const ct = cloudTodos.find((c) => c.id === lt.id);
-      if (!ct) { await CloudTodoRepository.createTodo(lt); pushed++; }
-      else if ((lt.updateTime || 0) > (ct.updateTime || 0)) { await CloudTodoRepository.updateTodo(lt); pushed++; }
+      if (!ct) { await withTimeout(CloudTodoRepository.createTodo(lt), 20000, '上传新建'); pushed++; step('4 上传 ' + String(lt.id).slice(0, 6)); }
+      else if ((lt.updateTime || 0) > (ct.updateTime || 0)) { await withTimeout(CloudTodoRepository.updateTodo(lt), 20000, '上传更新'); pushed++; step('4 更新 ' + String(lt.id).slice(0, 6)); }
     }
+    step('4 上传完成 pushed=' + pushed);
     if (pushed > 0) toast('已同步 ' + pushed + ' 条改动到云端');
-    const fresh = sanitizeTodos(await CloudTodoRepository.getTodos());
+    const fresh = sanitizeTodos(await withTimeout(CloudTodoRepository.getTodos(), 20000, '云端回读'));
+    step('5 云端回读 ' + fresh.length + ' 篇');
     const freshIds = {};
     fresh.forEach((t) => { freshIds[t.id] = 1; });
-    // 其他设备删除的（且本机自上次同步后没碰过）→ 本地也删
     const prevSync = lastSyncAt;
     for (const lt of local) {
       if (!freshIds[lt.id] && (lt.updateTime || 0) <= prevSync) await localDelTodo(lt.id);
     }
-    for (const t of fresh) await localPutTodo(t);
+    let pi = 0;
+    for (const t of fresh) { await withTimeout(localPutTodo(t), 10000, '本地落盘'); pi++; }
+    step('6 本地落盘 ' + pi + ' 篇');
     state.todos = fresh;
     try { state.groups = await CloudGroupRepository.getMyGroups(); } catch (e) { /* 群组保留本地 */ }
+    step('7 群组完成');
     lastSyncAt = Date.now();
     window.__cloudOk = true;
     setBadge('ok');
     console.log('[Sync] cloud ok, todos:', fresh.length);
   } catch (e) {
+    step('失败：' + ((e && e.message) || e));
     window.__cloudOk = false;
     window.__cloudErr = (e && (e.message || e.code || e)) || 'unknown';
     console.error('[Sync] cloud failed:', e);
-    // 会话过期（JWT expired / 401）→ 刷新一次并重试
-    const msg = String(window.__cloudErr);
-    if (/JWT|expired|401/i.test(msg) && !syncRetried) {
-      syncRetried = true;
-      syncRunning = false;
-      try {
-        const c = await client();
-        await c.auth.refreshSession();
-        setTimeout(() => tryCloudSync(), 500);
-        return;
-      } catch (e2) { console.error('[Sync] refreshSession failed:', e2); }
-    }
+    setBadge('local'); // v3.12.3：失败必须落回「单机模式·点我重试」，不能卡在「同步中」
   } finally {
     syncRunning = false;
   }
 }
+
 function showDiagModal(lines) {
   let el = document.getElementById('diag-modal');
   if (el) el.remove();
@@ -224,6 +236,10 @@ async function runCloudDiag() {
     const gs = await CloudGroupRepository.getMyGroups();
     L.push('⑤ 群组读取：成功 ✓（' + ((gs || []).length) + ' 个群）');
   } catch (e) { L.push('⑤ 群组读取：失败 ✗ ' + ((e && e.message) || e)); }
+  if (window.__syncTrace && window.__syncTrace.length) {
+    L.push('', '最近一次同步轨迹：');
+    window.__syncTrace.slice(-14).forEach((t) => L.push('  · ' + t));
+  }
   L.push('', '说明：①失败=网络屏蔽云端域名；③④⑤失败=请截图本窗口发给助手继续修。');
   showDiagModal(L);
 }
