@@ -299,7 +299,7 @@ export const CloudGroupRepository = {
     const uid = needUid();
     const c = await client();
     const g = await this.findByCode(code);
-    if (!g) throw new Error('群组不存在或邀请码已失效');
+    if (!g) throw new Error('云端找不到该邀请码的群组：① 旧码可能产生于云端故障期间或来自微信小程序端（两端群组暂不互通），已失效；② 请核对输入。建议在本页「创建群组」生成新邀请码再分享');
     const { data: mem } = await c.from('group_members').select('user_id')
       .eq('group_id', g.id).eq('user_id', uid).maybeSingle();
     if (mem) throw new Error(`你已经在群组「${g.name}」中`);
