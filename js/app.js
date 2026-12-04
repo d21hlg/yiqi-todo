@@ -5,10 +5,10 @@
 import {
   PRESET_CATEGORIES, TODO_TEMPLATES, templateMeta, getDefaultTemplateByCategory, categoryOptions,
   getTodoTitlePreview, getTodoDate, filterTodos, tasksStat, isTodoCompleted, normalizeTasks,
-  todayStr, shiftDate, dayInfo, fmtMinute, daysInMonth, tsToDateStr, esc, debounce, uid, formatDailyTodoTitle, getDailyTodoByDate, dailyHasContent, mergeDuplicateDailyTodos
+  todayStr, shiftDate, dayInfo, fmtMinute, daysInMonth, tsToDateStr, esc, debounce, uid, uuid, formatDailyTodoTitle, getDailyTodoByDate, dailyHasContent, mergeDuplicateDailyTodos
 } from './util.js?v312';
 import { TodoRepository, GroupRepository, getLocalUser, saveLocalUser, newTodoDoc, exportAll, importAll, uploadLocalToCloud } from './db.js?v312';
-import { USE_SUPABASE } from './config.js?v312';
+import { USE_SUPABASE, SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v312';
 import { initAuth, supaState, signInWithEmail, signOutCloud, verifyWithCode, signInWithPasswordOrSignup, CloudTodoRepository, CloudGroupRepository } from './supabase-db.js?v312';
 import { createPaperEditor } from './paper.js?v312';
 import { getTodoProgress, weekUnfinishedDates, fmtShortDate, sortTopicTodos, THEMES, THEME_BGS, datesForRule, hasTaskFromRule, defaultCalendar, isChinaLegalHoliday, safeTasksArray } from './util.js?v312';
@@ -103,10 +103,13 @@ function setBadge(mode) {
   if (!syncBadgeEl) {
     syncBadgeEl = document.createElement('div');
     syncBadgeEl.id = 'sync-badge';
-    syncBadgeEl.onclick = () => {
+    syncBadgeEl.onclick = async () => {
       if (syncBadgeEl.dataset.mode === 'login') { location.hash = '#/mine'; return; }
       toast('正在尝试连接云端…');
-      tryCloudSync();
+      await tryCloudSync();
+      if (!window.__cloudOk && supaState().active) {
+        toast('连接失败：' + (window.__cloudErr || '未知原因') + '；请到「我的 → 云端诊断」查看详情');
+      }
     };
     document.body.appendChild(syncBadgeEl);
   }
@@ -175,6 +178,54 @@ async function tryCloudSync() {
   } finally {
     syncRunning = false;
   }
+}
+function showDiagModal(lines) {
+  let el = document.getElementById('diag-modal');
+  if (el) el.remove();
+  el = document.createElement('div');
+  el.id = 'diag-modal';
+  el.style.cssText = 'position:fixed;inset:0;z-index:200;background:rgba(0,0,0,.45);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px';
+  const box = document.createElement('div');
+  box.style.cssText = 'max-width:560px;width:100%;max-height:64vh;overflow:auto;background:#fff;border-radius:14px;padding:14px;font-size:12px;line-height:1.7;white-space:pre-wrap;word-break:break-all';
+  box.textContent = lines.join('\n');
+  const btn = document.createElement('button');
+  btn.className = 'btn ghost';
+  btn.textContent = '关闭';
+  btn.style.marginTop = '10px';
+  btn.onclick = () => el.remove();
+  el.appendChild(box);
+  el.appendChild(btn);
+  el.addEventListener('click', (e) => { if (e.target === el) el.remove(); });
+  document.body.appendChild(el);
+}
+/* v3.12.2 云端诊断：逐步探测 网络/登录/读/写/群组，真实报错直接展示给用户 */
+async function runCloudDiag() {
+  const L = ['☁ 云端诊断 ' + new Date().toLocaleString()];
+  const t0 = Date.now();
+  try {
+    const r = await fetch(SUPABASE_URL + '/rest/v1/todos?select=id&limit=1', { headers: { apikey: SUPABASE_ANON_KEY } });
+    L.push('① 网络→supabase.co：HTTP ' + r.status + '，' + (Date.now() - t0) + 'ms ' + (r.ok ? '✓' : '✗'));
+  } catch (e) { L.push('① 网络→supabase.co：失败 ✗ ' + ((e && e.message) || e) + '（当前网络连不上云端域名，请换 Wi‑Fi/手机流量后重试）'); }
+  try {
+    const s = supaState();
+    L.push('② 登录状态：' + (s.active ? '已登录 ' + (s.email || s.uid) : '未登录 ✗（请先到下方登录）'));
+  } catch (e) { L.push('② 登录状态异常：' + ((e && e.message) || e)); }
+  try {
+    const list = await CloudTodoRepository.getTodos();
+    L.push('③ 云端读取 To Do：成功 ✓（' + ((list || []).length) + ' 篇）');
+  } catch (e) { L.push('③ 云端读取 To Do：失败 ✗ ' + ((e && e.message) || e)); }
+  try {
+    const doc = { id: uuid(), title: 'diag-probe', titleCustom: true, titleStyle: null, moduleType: 'daily', categoryId: 1, categoryName: '日常每天 Todo', targetDate: todayStr(), tasks: [], templateId: 'none', colorKey: 'mint', isShared: false, groupId: '', shareGroupIds: [], isDone: false, isPinned: false, pinnedAt: '', createTime: Date.now(), updateTime: Date.now() };
+    await CloudTodoRepository.createTodo(doc);
+    await CloudTodoRepository.deleteTodo(doc.id);
+    L.push('④ 云端写入+删除探测：成功 ✓');
+  } catch (e) { L.push('④ 云端写入+删除探测：失败 ✗ ' + ((e && e.message) || e)); }
+  try {
+    const gs = await CloudGroupRepository.getMyGroups();
+    L.push('⑤ 群组读取：成功 ✓（' + ((gs || []).length) + ' 个群）');
+  } catch (e) { L.push('⑤ 群组读取：失败 ✗ ' + ((e && e.message) || e)); }
+  L.push('', '说明：①失败=网络屏蔽云端域名；③④⑤失败=请截图本窗口发给助手继续修。');
+  showDiagModal(L);
 }
 function queueSync() { setTimeout(() => tryCloudSync(), 300); }
 setInterval(() => tryCloudSync(), 45000);
@@ -1563,6 +1614,7 @@ function renderMine() {
       <div class="t-mut">已登录：${esc(supa.email)}</div>
       <div class="row" style="flex-wrap:wrap;margin-top:8px">
         <button class="btn primary" id="m-upcloud">上传本机数据到云端</button>
+        <button class="btn ghost" id="m-diag">云端诊断</button>
         <button class="btn ghost" id="m-signout">退出登录</button>
       </div>
       <div class="t-mut" style="margin-top:8px">已登录且在线时，To Do 读写云端（多设备同步）；离线或未登录时回落本机存储。</div>` : `
@@ -1680,6 +1732,8 @@ function renderMine() {
     mPwBtn.disabled = false;
     mPwBtn.textContent = '密码登录/注册';
   };
+  const mDiagBtn = document.getElementById('m-diag');
+  if (mDiagBtn) mDiagBtn.onclick = () => { runCloudDiag(); };
   const mUpBtn = document.getElementById('m-upcloud');
   if (mUpBtn) mUpBtn.onclick = async () => {
     mUpBtn.disabled = true;
