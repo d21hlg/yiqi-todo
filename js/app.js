@@ -185,6 +185,14 @@ async function tryCloudSync() {
     window.__cloudOk = true;
     setBadge('ok');
     console.log('[Sync] cloud ok, todos:', fresh.length);
+    // v3.12.7：同步完成后刷新当前视图（数据已在 state.todos，但屏幕可能还是同步前的空列表）；
+    // 正在输入/编辑页时不打扰，避免抢焦点收键盘
+    try {
+      const ae = document.activeElement;
+      const editing = ae && (ae.isContentEditable || ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT');
+      const route = (location.hash || '#/daily').replace('#/', '').split('/')[0] || 'daily';
+      if (!editing && route !== 'edit' && route !== 'panel') render();
+    } catch (e) { console.error('[Sync] render after sync failed:', e); }
   } catch (e) {
     step('失败：' + ((e && e.message) || e) + ' |堆栈| ' + String((e && e.stack) || '').split('\n').slice(1, 3).join(' <- ').slice(0, 220));
     window.__cloudOk = false;
