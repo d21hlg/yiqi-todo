@@ -89,7 +89,14 @@ function sanitizeTodos(list) {
 async function reloadAll() {
   // v2.5 本地优先：永远先读本机（无网络依赖、秒开）；云端由后台同步引擎合并
   const snap = await localSnapshot();
-  state.todos = sanitizeTodos(snap.todos);
+  let todos = sanitizeTodos(snap.todos);
+  // v3.12.9：本地缓存异常/为空但 2 分钟内刚同步成功 → 用云端新鲜数据，避免界面被空本地覆盖
+  if ((!todos || !todos.length) && window.__cloudOk && window.__cloudFresh && window.__cloudFresh.length
+      && Date.now() - (window.__cloudFreshAt || 0) < 120000) {
+    console.warn('[Reload] 本地为空但云端有新数据，采用云端快照', window.__cloudFresh.length);
+    todos = window.__cloudFresh;
+  }
+  state.todos = todos;
   state.groups = Array.isArray(snap.groups) ? snap.groups : [];
   state.user = snap.user;
 }
@@ -183,6 +190,9 @@ async function tryCloudSync() {
     step('7 群组完成');
     lastSyncAt = Date.now();
     window.__cloudOk = true;
+    window.__cloudFresh = fresh;
+    window.__cloudFreshAt = Date.now();
+    step('8 同步完成 state=' + fresh.length);
     setBadge('ok');
     console.log('[Sync] cloud ok, todos:', fresh.length);
     // v3.12.7：同步完成后刷新当前视图（数据已在 state.todos，但屏幕可能还是同步前的空列表）；
@@ -253,6 +263,10 @@ async function runCloudDiag() {
     L.push('', '最近一次同步轨迹：');
     window.__syncTrace.slice(-14).forEach((t) => L.push('  · ' + t));
   }
+  try {
+    const snapN = await localSnapshot().then((x) => (x.todos || []).length).catch(() => 'err');
+    L.push('', '当前界面数据：state.todos=' + state.todos.length + '；本地快照=' + snapN + '；云端=' + ((await CloudTodoRepository.getTodos().catch(() => [])) || []).length + '；资源版本=v3127r3');
+  } catch (e) { /* noop */ }
   L.push('', '说明：①失败=网络屏蔽云端域名；③④⑤失败=请截图本窗口发给助手继续修。');
   showDiagModal(L);
 }
