@@ -4,8 +4,8 @@
  * - 对 db.js 暴露与本地仓储同形的 CloudTodoRepository；群组协同为 P3（groups 表 + Realtime）；
  * - 行(row, snake_case) 与 前端文档(doc) 映射集中在 todoToRow / rowToTodo 两个函数。
  */
-import { SUPABASE_URL, SUPABASE_ANON_KEY, USE_SUPABASE } from './config.js?v31213';
-import { buildTodoChangeSummary, todoContentChanged, isSharedToAnyGroupDoc } from './util.js?v31213';
+import { SUPABASE_URL, SUPABASE_ANON_KEY, USE_SUPABASE } from './config.js?v31214';
+import { buildTodoChangeSummary, todoContentChanged, isSharedToAnyGroupDoc } from './util.js?v31214';
 const _uuid = () => ((globalThis.crypto && globalThis.crypto.randomUUID) ? globalThis.crypto.randomUUID() : ('u' + Date.now().toString(16) + Math.random().toString(16).slice(2, 10)));
 
 let _sb = null;
@@ -151,7 +151,7 @@ function todoToRow(t, uid) {
     template_id: t.templateId || 'plain-paper',
     color_key: t.colorKey || 'mint',
     is_shared: !!t.isShared,
-    group_id: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(t.groupId || '')) ? t.groupId : null, /* 仅合法 uuid（如小程序建群）入库；空值/本地 g- 前缀不会导致上传失败 */
+    group_id: (t.groupId ? String(t.groupId) : null), /* v3.13.1：group_id 列已改 text，g- 前缀本地群 id 与 uuid 均可入库 */
     share_group_ids: t.shareGroupIds || [],
     is_done: !!t.isDone,
     is_pinned: !!t.isPinned,

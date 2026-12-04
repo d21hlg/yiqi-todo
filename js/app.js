@@ -6,13 +6,13 @@ import {
   PRESET_CATEGORIES, TODO_TEMPLATES, templateMeta, getDefaultTemplateByCategory, categoryOptions,
   getTodoTitlePreview, getTodoDate, filterTodos, tasksStat, isTodoCompleted, normalizeTasks,
   todayStr, shiftDate, dayInfo, fmtMinute, daysInMonth, tsToDateStr, esc, debounce, uid, uuid, formatDailyTodoTitle, getDailyTodoByDate, dailyHasContent, mergeDuplicateDailyTodos
-} from './util.js?v31213';
-import { TodoRepository, GroupRepository, getLocalUser, saveLocalUser, newTodoDoc, exportAll, importAll, uploadLocalToCloud } from './db.js?v31213';
-import { USE_SUPABASE, SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v31213';
-import { initAuth, supaState, signInWithEmail, signOutCloud, verifyWithCode, signInWithPasswordOrSignup, CloudTodoRepository, CloudGroupRepository } from './supabase-db.js?v31213';
-import { createPaperEditor } from './paper.js?v31213';
-import { getTodoProgress, weekUnfinishedDates, fmtShortDate, sortTopicTodos, THEMES, THEME_BGS, datesForRule, hasTaskFromRule, defaultCalendar, isChinaLegalHoliday, safeTasksArray, isTodoSharedToGroupDoc, getCreatorIdOf, getCreatorColor, tasksStat as tasksStat2 } from './util.js?v31213';
-import { getMeta, setMeta, localSnapshot, getTombstones, localPutTodo, localDelTodo, localPutGroup, localDelGroup } from './db.js?v31213';
+} from './util.js?v31214';
+import { TodoRepository, GroupRepository, getLocalUser, saveLocalUser, newTodoDoc, exportAll, importAll, uploadLocalToCloud } from './db.js?v31214';
+import { USE_SUPABASE, SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v31214';
+import { initAuth, supaState, signInWithEmail, signOutCloud, verifyWithCode, signInWithPasswordOrSignup, CloudTodoRepository, CloudGroupRepository } from './supabase-db.js?v31214';
+import { createPaperEditor } from './paper.js?v31214';
+import { getTodoProgress, weekUnfinishedDates, fmtShortDate, sortTopicTodos, THEMES, THEME_BGS, datesForRule, hasTaskFromRule, defaultCalendar, isChinaLegalHoliday, safeTasksArray, isTodoSharedToGroupDoc, getCreatorIdOf, getCreatorColor, tasksStat as tasksStat2 } from './util.js?v31214';
+import { getMeta, setMeta, localSnapshot, getTombstones, localPutTodo, localDelTodo, localPutGroup, localDelGroup } from './db.js?v31214';
 
 const view = document.getElementById('view');
 const tabbar = document.getElementById('tabbar');
