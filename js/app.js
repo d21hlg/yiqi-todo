@@ -6,13 +6,13 @@ import {
   PRESET_CATEGORIES, TODO_TEMPLATES, templateMeta, getDefaultTemplateByCategory, categoryOptions,
   getTodoTitlePreview, getTodoDate, filterTodos, tasksStat, isTodoCompleted, normalizeTasks,
   todayStr, shiftDate, dayInfo, fmtMinute, daysInMonth, tsToDateStr, esc, debounce, uid, uuid, formatDailyTodoTitle, getDailyTodoByDate, dailyHasContent, mergeDuplicateDailyTodos
-} from './util.js?v312';
-import { TodoRepository, GroupRepository, getLocalUser, saveLocalUser, newTodoDoc, exportAll, importAll, uploadLocalToCloud } from './db.js?v312';
-import { USE_SUPABASE, SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v312';
-import { initAuth, supaState, signInWithEmail, signOutCloud, verifyWithCode, signInWithPasswordOrSignup, CloudTodoRepository, CloudGroupRepository } from './supabase-db.js?v312';
-import { createPaperEditor } from './paper.js?v312';
-import { getTodoProgress, weekUnfinishedDates, fmtShortDate, sortTopicTodos, THEMES, THEME_BGS, datesForRule, hasTaskFromRule, defaultCalendar, isChinaLegalHoliday, safeTasksArray } from './util.js?v312';
-import { getMeta, setMeta, localSnapshot, getTombstones, localPutTodo, localDelTodo } from './db.js?v312';
+} from './util.js?v3127';
+import { TodoRepository, GroupRepository, getLocalUser, saveLocalUser, newTodoDoc, exportAll, importAll, uploadLocalToCloud } from './db.js?v3127';
+import { USE_SUPABASE, SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v3127';
+import { initAuth, supaState, signInWithEmail, signOutCloud, verifyWithCode, signInWithPasswordOrSignup, CloudTodoRepository, CloudGroupRepository } from './supabase-db.js?v3127';
+import { createPaperEditor } from './paper.js?v3127';
+import { getTodoProgress, weekUnfinishedDates, fmtShortDate, sortTopicTodos, THEMES, THEME_BGS, datesForRule, hasTaskFromRule, defaultCalendar, isChinaLegalHoliday, safeTasksArray } from './util.js?v3127';
+import { getMeta, setMeta, localSnapshot, getTombstones, localPutTodo, localDelTodo } from './db.js?v3127';
 
 const view = document.getElementById('view');
 const tabbar = document.getElementById('tabbar');
