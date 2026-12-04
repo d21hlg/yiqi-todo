@@ -26,7 +26,9 @@ function cloudSafe(fn) {
 function useCloud() { return cloudOn(); }
 
 const DB_NAME = 'yiqi-todo-web';
-const DB_VER = 1;
+const DB_VER = 2; // v3.12.4：bump 版本，旧库 onupgradeneeded 会补齐缺失的 object store
+let DB_BUMP = 0;
+let dbRepair = 0;
 let dbPromise = null;
 let MEM = null; // IndexedDB 不可用（隐私模式/个别手机浏览器）时降级内存，保证不白屏
 
@@ -40,7 +42,7 @@ function openDB() {
   if (MEM) return Promise.resolve(null);
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VER);
+    const req = indexedDB.open(DB_NAME, DB_VER + DB_BUMP);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains('todos')) {
@@ -71,11 +73,39 @@ function tx(store, mode, fn) {
   return openDB().then((db) => {
     if (db) {
       return new Promise((resolve, reject) => {
-        const t = db.transaction(store, mode);
+        let t;
+        try {
+          t = db.transaction(store, mode);
+        } catch (e) {
+          reject(e);
+          return;
+        }
         const req = fn(t.objectStore(store));
         t.oncomplete = () => resolve(req && req.result !== undefined ? req.result : undefined);
         t.onerror = () => reject(t.error);
         t.onabort = () => reject(t.error);
+      }).catch((e) => {
+        const msg = String((e && e.message) || e);
+        // v3.12.4：旧库缺 object store / 连接失效 → 关库、升版本重建、重试一次；仍失败则降级内存，绝不阻塞同步
+        if (/not found|NotFoundError|InvalidState|closing/i.test(msg)) {
+          if (dbRepair === 0) {
+            dbRepair = 1;
+            DB_BUMP = 1;
+            console.warn('[Storage] 本地库结构异常，升级重建重试：', msg);
+            try { db.close(); } catch (e2) { /* noop */ }
+            dbPromise = null;
+            return tx(store, mode, fn);
+          }
+          if (dbRepair === 1) {
+            dbRepair = 2;
+            console.warn('[Storage] 重建仍失败，本次会话降级为内存存储：', msg);
+            try { db.close(); } catch (e2) { /* noop */ }
+            MEM = { todos: [], groups: [], meta: [] };
+            dbPromise = Promise.resolve(null);
+            return tx(store, mode, fn);
+          }
+        }
+        throw e;
       });
     }
     // 内存降级路径
