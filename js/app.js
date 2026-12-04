@@ -12,7 +12,7 @@ import { USE_SUPABASE, SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js?v3127
 import { initAuth, supaState, signInWithEmail, signOutCloud, verifyWithCode, signInWithPasswordOrSignup, CloudTodoRepository, CloudGroupRepository } from './supabase-db.js?v3127';
 import { createPaperEditor } from './paper.js?v3127';
 import { getTodoProgress, weekUnfinishedDates, fmtShortDate, sortTopicTodos, THEMES, THEME_BGS, datesForRule, hasTaskFromRule, defaultCalendar, isChinaLegalHoliday, safeTasksArray } from './util.js?v3127';
-import { getMeta, setMeta, localSnapshot, getTombstones, localPutTodo, localDelTodo } from './db.js?v3127';
+import { getMeta, setMeta, localSnapshot, getTombstones, localPutTodo, localDelTodo, localPutGroup, localDelGroup } from './db.js?v3127';
 
 const view = document.getElementById('view');
 const tabbar = document.getElementById('tabbar');
@@ -91,13 +91,16 @@ async function reloadAll() {
   const snap = await localSnapshot();
   let todos = sanitizeTodos(snap.todos);
   // v3.12.9：本地缓存异常/为空但 2 分钟内刚同步成功 → 用云端新鲜数据，避免界面被空本地覆盖
-  if ((!todos || !todos.length) && window.__cloudOk && window.__cloudFresh && window.__cloudFresh.length
-      && Date.now() - (window.__cloudFreshAt || 0) < 120000) {
+  if ((!todos || !todos.length) && window.__cloudOk && window.__cloudFresh && window.__cloudFresh.length) {
     console.warn('[Reload] 本地为空但云端有新数据，采用云端快照', window.__cloudFresh.length);
     todos = window.__cloudFresh;
   }
   state.todos = todos;
-  state.groups = Array.isArray(snap.groups) ? snap.groups : [];
+  let groups = Array.isArray(snap.groups) ? snap.groups : [];
+  if ((!groups || !groups.length) && window.__cloudOk && window.__cloudFreshGroups && window.__cloudFreshGroups.length) {
+    groups = window.__cloudFreshGroups;
+  }
+  state.groups = groups;
   state.user = snap.user;
 }
 
@@ -186,7 +189,13 @@ async function tryCloudSync() {
     }
     step('6 本地落盘 ' + pi + ' 篇完成');
     state.todos = fresh;
-    try { state.groups = await CloudGroupRepository.getMyGroups(); } catch (e) { /* 群组保留本地 */ }
+    try {
+      const gs = await CloudGroupRepository.getMyGroups();
+      state.groups = gs;
+      window.__cloudFreshGroups = gs;
+      window.__cloudFreshGroupsAt = Date.now();
+      for (const g of gs) { await localPutGroup(g).catch(() => {}); }
+    } catch (e) { /* 群组保留本地 */ }
     step('7 群组完成');
     lastSyncAt = Date.now();
     window.__cloudOk = true;
@@ -1610,6 +1619,13 @@ function renderGroups() {
       const msg = await GroupRepository.joinByCode(code);
       console.log('[JoinGroup] success', msg);
       toast(msg);
+      const gs = await CloudGroupRepository.getMyGroups().catch(() => []);
+      if (gs && gs.length) {
+        state.groups = gs;
+        window.__cloudFreshGroups = gs;
+        window.__cloudFreshGroupsAt = Date.now();
+        for (const g of gs) { await localPutGroup(g).catch(() => {}); }
+      }
       await reloadAll();
       renderGroups();
     } catch (e) {
@@ -1622,9 +1638,12 @@ function renderGroups() {
     if (!id) return;
     if (!window.confirm('删除这个群组？（不会删除已共享的 To Do，但其共享状态需重新选择群组）')) return;
     try {
-      await GroupRepository.deleteGroup(id);
-      await reloadAll();
+      await localDelGroup(id).catch(() => {});
+      await CloudGroupRepository.deleteGroup(id).catch(() => {});
+      state.groups = (state.groups || []).filter((g) => g.id !== id);
+      if (window.__cloudFreshGroups) window.__cloudFreshGroups = window.__cloudFreshGroups.filter((g) => g.id !== id);
       renderGroups();
+      toast('群组已删除');
     } catch (err) { toast(err.message || '删除失败'); }
   };
 }

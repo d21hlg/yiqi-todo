@@ -216,6 +216,8 @@ export async function uploadLocalToCloud() {
   return n;
 }
 export { getAll as localGetAllTodos, del as localDelTodo, put as localPutTodo };
+export const localPutGroup = (g) => put('groups', g);
+export const localDelGroup = (id) => del('groups', id);
 
 /* ---------- 本地快照（云端不可用时兜底，保证页面一定能开） ---------- */
 export async function localSnapshot() {
