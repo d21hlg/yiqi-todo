@@ -5,9 +5,9 @@
  *   - 否则 → 本机 IndexedDB（离线可用，也是未启用云同步时的默认存储）。
  * 小程序端仍走微信云开发，互不影响。
  */
-import { uuid, todayStr } from './util.js';
-import { USE_SUPABASE } from './config.js';
-import { supaState, getCloudUser, saveCloudUser, CloudTodoRepository, CloudGroupRepository } from './supabase-db.js';
+import { uuid, todayStr } from './util.js?v312';
+import { USE_SUPABASE } from './config.js?v312';
+import { supaState, getCloudUser, saveCloudUser, CloudTodoRepository, CloudGroupRepository } from './supabase-db.js?v312';
 
 /* 在线走云端、离线回本机（离线期间的改动回到在线后可用「上传本机数据到云端」补传；自动队列在 P3） */
 /* v2.5 本地优先：读取永远走本机（秒开、无网络依赖）；

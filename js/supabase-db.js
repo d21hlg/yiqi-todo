@@ -4,7 +4,7 @@
  * - 对 db.js 暴露与本地仓储同形的 CloudTodoRepository；群组协同为 P3（groups 表 + Realtime）；
  * - 行(row, snake_case) 与 前端文档(doc) 映射集中在 todoToRow / rowToTodo 两个函数。
  */
-import { SUPABASE_URL, SUPABASE_ANON_KEY, USE_SUPABASE } from './config.js';
+import { SUPABASE_URL, SUPABASE_ANON_KEY, USE_SUPABASE } from './config.js?v312';
 
 let _sb = null;
 let _loading = null;

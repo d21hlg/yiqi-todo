@@ -6,13 +6,13 @@ import {
   PRESET_CATEGORIES, TODO_TEMPLATES, templateMeta, getDefaultTemplateByCategory, categoryOptions,
   getTodoTitlePreview, getTodoDate, filterTodos, tasksStat, isTodoCompleted, normalizeTasks,
   todayStr, shiftDate, dayInfo, fmtMinute, daysInMonth, tsToDateStr, esc, debounce, uid, formatDailyTodoTitle, getDailyTodoByDate, dailyHasContent, mergeDuplicateDailyTodos
-} from './util.js';
-import { TodoRepository, GroupRepository, getLocalUser, saveLocalUser, newTodoDoc, exportAll, importAll, uploadLocalToCloud } from './db.js';
-import { USE_SUPABASE } from './config.js';
-import { initAuth, supaState, signInWithEmail, signOutCloud, verifyWithCode, signInWithPasswordOrSignup, CloudTodoRepository, CloudGroupRepository } from './supabase-db.js';
-import { createPaperEditor } from './paper.js';
-import { getTodoProgress, weekUnfinishedDates, fmtShortDate, sortTopicTodos, THEMES, THEME_BGS, datesForRule, hasTaskFromRule, defaultCalendar, isChinaLegalHoliday, safeTasksArray } from './util.js';
-import { getMeta, setMeta, localSnapshot, getTombstones, localPutTodo, localDelTodo } from './db.js';
+} from './util.js?v312';
+import { TodoRepository, GroupRepository, getLocalUser, saveLocalUser, newTodoDoc, exportAll, importAll, uploadLocalToCloud } from './db.js?v312';
+import { USE_SUPABASE } from './config.js?v312';
+import { initAuth, supaState, signInWithEmail, signOutCloud, verifyWithCode, signInWithPasswordOrSignup, CloudTodoRepository, CloudGroupRepository } from './supabase-db.js?v312';
+import { createPaperEditor } from './paper.js?v312';
+import { getTodoProgress, weekUnfinishedDates, fmtShortDate, sortTopicTodos, THEMES, THEME_BGS, datesForRule, hasTaskFromRule, defaultCalendar, isChinaLegalHoliday, safeTasksArray } from './util.js?v312';
+import { getMeta, setMeta, localSnapshot, getTombstones, localPutTodo, localDelTodo } from './db.js?v312';
 
 const view = document.getElementById('view');
 const tabbar = document.getElementById('tabbar');
@@ -96,6 +96,7 @@ async function reloadAll() {
 
 /* ================= v2.5 后台云同步引擎（静默、可达才写、LWW 合并） ================= */
 let syncRunning = false;
+let syncRetried = false;
 let syncBadgeEl = null;
 let lastSyncAt = 0;
 function setBadge(mode) {
@@ -157,8 +158,20 @@ async function tryCloudSync() {
     console.log('[Sync] cloud ok, todos:', fresh.length);
   } catch (e) {
     window.__cloudOk = false;
-    setBadge('local');
+    window.__cloudErr = (e && (e.message || e.code || e)) || 'unknown';
     console.error('[Sync] cloud failed:', e);
+    // 会话过期（JWT expired / 401）→ 刷新一次并重试
+    const msg = String(window.__cloudErr);
+    if (/JWT|expired|401/i.test(msg) && !syncRetried) {
+      syncRetried = true;
+      syncRunning = false;
+      try {
+        const c = await client();
+        await c.auth.refreshSession();
+        setTimeout(() => tryCloudSync(), 500);
+        return;
+      } catch (e2) { console.error('[Sync] refreshSession failed:', e2); }
+    }
   } finally {
     syncRunning = false;
   }
@@ -1670,8 +1683,15 @@ function renderMine() {
   const mUpBtn = document.getElementById('m-upcloud');
   if (mUpBtn) mUpBtn.onclick = async () => {
     mUpBtn.disabled = true;
-    try { await tryCloudSync(); toast(window.__cloudOk ? '已同步到云端' : '云端暂连不上，稍后自动重试'); render(); }
-    catch (e) { toast('同步失败：' + (e.message || e)); mUpBtn.disabled = false; }
+    try {
+      await tryCloudSync();
+      if (window.__cloudOk) toast('已同步到云端');
+      else {
+        const why = window.__cloudErr || '';
+        toast('同步失败：' + (why || '云端不可达') + (String(why).indexOf('fetch') >= 0 || String(why).indexOf('Load') >= 0 || String(why).indexOf('network') >= 0 ? '（网络连不上云端，请切换 Wi-Fi/流量后重试）' : ''));
+      }
+      render();
+    } catch (e) { toast('同步失败：' + (e.message || e)); mUpBtn.disabled = false; }
   };
   view.querySelectorAll('[data-theme-id]').forEach((b) => {
     b.onclick = () => {
